@@ -48,7 +48,7 @@ module protocol_asic (
     logic receiving, last_stream;
     logic [1:0] slot;
     asic_pkg::profile_t profiles [0:3];
-    wire [7:0] owned = (armed || tx_busy) ? profiles[slot][0][7:0] : 0;
+    wire [7:0] owned = (armed || tx_busy) ? profiles[slot][0 +: 16][7:0] : 0;
     wire [31:0] active_crc = !last_stream ? bit_crc : receiving ? rx_crc : tx_crc;
     wire stream_done = last_stream && (receiving ? rx_done : tx_done);
     wire stream_error = last_stream && (receiving ? rx_error : tx_error);
@@ -164,10 +164,10 @@ module protocol_asic (
             localparam logic [15:0] MASK = asic_pkg::profile_mask(word_id);
             localparam logic [7:0] ADDR = 32 + bank*32 + word_id;
             always_ff @(posedge clk or negedge reset_n) begin
-                if (!reset_n) profiles[bank][word_id] <= 0;
-                else if (system_reset) profiles[bank][word_id] <= 0;
+                if (!reset_n) profiles[bank][(word_id*16) +: 16] <= 0;
+                else if (system_reset) profiles[bank][(word_id*16) +: 16] <= 0;
                 else if (config_write && csr_addr == ADDR)
-                    profiles[bank][word_id] <= write_value & MASK;
+                    profiles[bank][(word_id*16) +: 16] <= write_value & MASK;
             end
         end
     end
@@ -199,7 +199,7 @@ module protocol_asic (
             22: csr_data = second_word;
             23: csr_data = since_eop;
             default: csr_data = (csr_addr >= 32 && csr_addr < 160) ?
-                profiles[config_slot][csr_addr[4:0]] : 16'b0;
+                profiles[config_slot][(csr_addr[4:0]*16) +: 16] : 16'b0;
         endcase
         case (space)
             0: host_read = running ? 0 : insn;

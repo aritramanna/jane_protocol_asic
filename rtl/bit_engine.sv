@@ -12,21 +12,21 @@ module bit_engine (
 );
     logic started, previous, driven, corrected;
     logic [15:0] period, sample_at;
-    wire rx_bit = samples[cfg[1][6:4]];
+    wire rx_bit = samples[cfg[(1*16) +: 16][6:4]];
     wire edge_down = previous && !rx_bit;
-    wire first_start = cell_request && (!cfg[24][0] || edge_down);
+    wire first_start = cell_request && (!cfg[(24*16) +: 16][0] || edge_down);
     wire boundary = started && phase >= period - 1'b1;
-    wire [15:0] late_adjust = phase + 1'b1 < cfg[6] ? phase + 1'b1 : cfg[6];
-    wire [15:0] early_adjust = period - phase - 1'b1 < cfg[6] ?
-                              period - phase - 1'b1 : cfg[6];
-    wire resync = started && edge_down && driven && !corrected && cfg[6] != 0;
+    wire [15:0] late_adjust = phase + 1'b1 < cfg[(6*16) +: 16] ? phase + 1'b1 : cfg[(6*16) +: 16];
+    wire [15:0] early_adjust = period - phase - 1'b1 < cfg[(6*16) +: 16] ?
+                              period - phase - 1'b1 : cfg[(6*16) +: 16];
+    wire resync = started && edge_down && driven && !corrected && cfg[(6*16) +: 16] != 0;
 
     assign ready = started && phase + 1'b1 == sample_at;
-    assign stuff_due = cfg[11][7:0] != 0 && run_length == cfg[11][7:0];
-    assign enables = started ? cfg[0][7:0] : 0;
+    assign stuff_due = cfg[(11*16) +: 16][7:0] != 0 && run_length == cfg[(11*16) +: 16][7:0];
+    assign enables = started ? cfg[(0*16) +: 16][7:0] : 0;
     assign data = driven ? enables : 0;
     assign fault = armed && ((boundary && !cell_request) ||
-                   cfg[5] == 0 || cfg[5] >= cfg[4] || cfg[6] >= cfg[4] - cfg[5]);
+                   cfg[(5*16) +: 16] == 0 || cfg[(5*16) +: 16] >= cfg[(4*16) +: 16] || cfg[(6*16) +: 16] >= cfg[(4*16) +: 16] - cfg[(5*16) +: 16]);
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
@@ -57,10 +57,10 @@ module bit_engine (
                 mismatch <= 0;
                 sample_bit <= 0;
             end
-            if (crc_init) crc <= {cfg[16], cfg[15]};
+            if (crc_init) crc <= {cfg[(16*16) +: 16], cfg[(15*16) +: 16]};
             else if (crc_bit)
-                crc <= asic_pkg::crc_step(crc, {cfg[14], cfg[13]}, cfg[12][5:0],
-                                cfg[12][6], operand_bit);
+                crc <= asic_pkg::crc_step(crc, {cfg[(14*16) +: 16], cfg[(13*16) +: 16]}, cfg[(12*16) +: 16][5:0],
+                                cfg[(12*16) +: 16][6], operand_bit);
             if (clear_run) run_length <= 0;
             if (!running || disarm || arm) begin
                 armed <= arm;
@@ -71,8 +71,8 @@ module bit_engine (
                     phase <= 0;
                     started <= 1;
                     driven <= operand_bit;
-                    period <= cfg[4];
-                    sample_at <= cfg[5];
+                    period <= cfg[(4*16) +: 16];
+                    sample_at <= cfg[(5*16) +: 16];
                     corrected <= 0;
                 end else if (started) begin
                     phase <= phase + 1'b1;
