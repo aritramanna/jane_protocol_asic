@@ -42,10 +42,10 @@ module swd_target (
     // Preselecting the memory from TAR gives synchronous RAM time to settle.
     function automatic logic [31:0] dp_read(input logic [1:0] index);
         case (index)
-            0: return IDENT;
-            1: return {26'b0, sticky, 5'b0};
-            2: return 0;
-            default: return {16'b0, posted};
+            0: dp_read = IDENT;
+            1: dp_read = {26'b0, sticky, 5'b0};
+            2: dp_read = 32'b0;
+            default: dp_read = {16'b0, posted};
         endcase
     endfunction
 
