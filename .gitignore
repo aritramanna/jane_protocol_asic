@@ -1,0 +1,13 @@
+# Simulation and physical design outputs
+build/obj/
+runs/
+logs/
+reports/
+results/
+*.fst
+*.vcd
+*.gds
+*.lef
+*.def
+build/
+.DS_Store
