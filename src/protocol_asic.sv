@@ -5,7 +5,6 @@ module protocol_asic (
     input logic [7:0] ui_in, uio_in,
     output logic [7:0] uo_out, uio_out, uio_oe
 );
-    import asic_pkg::*;
     logic reset_n, cpu_clear, bit_clear, tx_clear, rx_clear, pin_clear;
     logic system_reset, fault_clear, start_req, pause_req, step_req;
     logic [7:0] reset_cause, clear_history, pc;
@@ -48,7 +47,7 @@ module protocol_asic (
     logic tx_busy, rx_busy, tx_done, rx_done, tx_error, rx_error, rx_write;
     logic receiving, last_stream;
     logic [1:0] slot;
-    profile_t profiles [0:3];
+    asic_pkg::profile_t profiles [0:3];
     wire [7:0] owned = (armed || tx_busy) ? profiles[slot][0][7:0] : 0;
     wire [31:0] active_crc = !last_stream ? bit_crc : receiving ? rx_crc : tx_crc;
     wire stream_done = last_stream && (receiving ? rx_done : tx_done);
@@ -162,7 +161,7 @@ module protocol_asic (
 
     for (genvar bank = 0; bank < 4; bank++) begin : g_profile
         for (genvar word_id = 0; word_id < 32; word_id++) begin : g_word
-            localparam logic [15:0] MASK = profile_mask(word_id);
+            localparam logic [15:0] MASK = asic_pkg::profile_mask(word_id);
             localparam logic [7:0] ADDR = 32 + bank*32 + word_id;
             always_ff @(posedge clk or negedge reset_n) begin
                 if (!reset_n) profiles[bank][word_id] <= 0;

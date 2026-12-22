@@ -10,7 +10,6 @@ module bit_engine (
     output logic [15:0] phase,
     output logic [31:0] crc
 );
-    import asic_pkg::*;
     logic started, previous, driven, corrected;
     logic [15:0] period, sample_at;
     wire rx_bit = samples[cfg[1][6:4]];
@@ -60,7 +59,7 @@ module bit_engine (
             end
             if (crc_init) crc <= {cfg[16], cfg[15]};
             else if (crc_bit)
-                crc <= crc_step(crc, {cfg[14], cfg[13]}, cfg[12][5:0],
+                crc <= asic_pkg::crc_step(crc, {cfg[14], cfg[13]}, cfg[12][5:0],
                                 cfg[12][6], operand_bit);
             if (clear_run) run_length <= 0;
             if (!running || disarm || arm) begin

@@ -10,7 +10,6 @@ module stream_rx (
     output logic [15:0] ram_word, first_word, second_word, length, since_eop,
     output logic [31:0] crc
 );
-    import asic_pkg::*;
     typedef enum logic [2:0] {IDLE, ARM_RX, RECEIVE, END_ZERO, END_J} state_t;
     state_t state;
     logic [15:0] phase, index, shift_word, elapsed_cells, period;
@@ -32,7 +31,7 @@ module stream_rx (
     wire [15:0] next_history = {decoded, history};
     wire [3:0] position = cfg[3][0] ? ~index[3:0] : index[3:0];
     wire [5:0] width = cfg[12][5:0];
-    wire [31:0] next_crc = crc_step(crc, {cfg[14], cfg[13]}, width, cfg[12][6], decoded);
+    wire [31:0] next_crc = asic_pkg::crc_step(crc, {cfg[14], cfg[13]}, width, cfg[12][6], decoded);
     wire [16:0] end_address = {5'b0, cfg[8][7:0], 4'b0} + {1'b0, cfg[9]};
     wire invalid = cfg[4] < 4 || cfg[9] == 0 || end_address > 4096 ||
                    cfg[5] >= cfg[4] || coding == 3 || cfg[23] > 16 ||

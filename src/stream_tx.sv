@@ -8,7 +8,6 @@ module stream_tx (
     output logic busy, done, error,
     output logic [31:0] crc
 );
-    import asic_pkg::*;
     typedef enum logic [2:0] {IDLE, PRIME, SEND, TAIL_A, TAIL_B} state_t;
     state_t state;
     logic [15:0] index, phase;
@@ -141,7 +140,7 @@ module stream_tx (
                         if (payload) begin
                             index <= index + 1'b1;
                             if (append_crc && index >= cfg[10])
-                                crc <= crc_step(crc, {cfg[14], cfg[13]}, width,
+                                crc <= asic_pkg::crc_step(crc, {cfg[14], cfg[13]}, width,
                                                 reflected, physical_bit);
                         end else check_index <= check_index + 1'b1;
                     end
