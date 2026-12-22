@@ -36,6 +36,6 @@ package asic_pkg;
             feedback = state_in[width[4:0]-1'b1] ^ data_bit;
             shifted = state_in << 1;
         end
-        return (shifted ^ (feedback ? polynomial : 0)) & width_mask;
+        crc_step = (shifted ^ (feedback ? polynomial : 0)) & width_mask;
     endfunction
 endpackage
