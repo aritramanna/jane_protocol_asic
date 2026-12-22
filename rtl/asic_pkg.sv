@@ -7,15 +7,15 @@ package asic_pkg;
     // stays word-addressable without paying for unimplemented fields.
     function automatic logic [15:0] profile_mask(input logic [4:0] offset);
         case (offset)
-            0, 8, 26, 28: return 16'h00ff;
-            1: return 16'h0777;
-            2: return 16'h0007;
-            3, 19, 25: return 16'h0001;
-            7: return 0;
-            11: return 16'h01ff;
-            12: return 16'h007f;
-            24: return 16'h0003;
-            default: return 16'hffff;
+            0, 8, 26, 28: profile_mask = 16'h00ff;
+            1: profile_mask = 16'h0777;
+            2: profile_mask = 16'h0007;
+            3, 19, 25: profile_mask = 16'h0001;
+            7: profile_mask = 16'h0000;
+            11: profile_mask = 16'h01ff;
+            12: profile_mask = 16'h007f;
+            24: profile_mask = 16'h0003;
+            default: profile_mask = 16'hffff;
         endcase
     endfunction
 
