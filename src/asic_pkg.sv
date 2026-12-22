@@ -1,7 +1,7 @@
 package asic_pkg;
     // Profiles use the same offsets as the software CSR image. Keep the
     // current slot stable while either engine owns the serial datapath.
-    typedef logic [15:0] profile_t [0:31];
+    typedef logic [31:0][15:0] profile_t;
 
     // Hardwire unused bits to zero in all four banks. The register map
     // stays word-addressable without paying for unimplemented fields.
