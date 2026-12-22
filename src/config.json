@@ -25,7 +25,7 @@
     "core.packet_memory.sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
-  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
+  "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
   "ERROR_ON_PDN_VIOLATIONS": 0,
   "RUN_MAGIC_DRC": 0,
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
