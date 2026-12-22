@@ -14,6 +14,7 @@ project:
     - "debug_control.sv"
     - "host_port.sv"
     - "pin_bank.sv"
+    - "protocol_asic.sv"
     - "reset_controller.sv"
     - "sequencer.sv"
     - "stream_rx.sv"
