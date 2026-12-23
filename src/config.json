@@ -1,7 +1,7 @@
 {
-  "CLOCK_PERIOD": 20,
+  "CLOCK_PERIOD": 28,
   "CLOCK_PORT": "clk",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "PL_TARGET_DENSITY_PCT": 50,
   "MACROS": {
     "RM_IHPSG13_1P_256x16_c2_bm_bist": {
       "instances": {
@@ -60,7 +60,8 @@
   "RUN_MAGIC_DRC": 0,
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
   "FP_SIZING": "absolute",
-  "GRT_ALLOW_CONGESTION": 1,
+  "GRT_ALLOW_CONGESTION": 0,
+  "DRT_OPT_ITERS": 20,
   "FP_PDN_VPITCH": 44.96,
   "FP_PDN_VWIDTH": 2.1,
   "FP_PDN_VSPACING": 3.52,

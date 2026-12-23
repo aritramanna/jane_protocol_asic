@@ -2,7 +2,9 @@
 // the CRC. A stuffed physical bit advances only the wire and run history.
 module stream_tx (
     input logic clk, reset_n, running, go, start, freeze, clear,
+    /* verilator lint_off UNUSEDSIGNAL */
     input asic_pkg::profile_t cfg,
+    /* verilator lint_on UNUSEDSIGNAL */
     input logic [15:0] ram_data, since_eop,
     output logic [7:0] ram_address, data, enables,
     output logic busy, done, error,

@@ -2,7 +2,9 @@
 // the remaining clocks after SAMPLE to prepare the next bit (or DISARM).
 module bit_engine (
     input logic clk, reset_n, running, go, freeze, clear,
+    /* verilator lint_off UNUSEDSIGNAL */
     input asic_pkg::profile_t cfg,
+    /* verilator lint_on UNUSEDSIGNAL */
     input logic [7:0] samples,
     input logic arm, disarm, cell_request, operand_bit, crc_init, crc_bit, clear_run,
     output logic armed, ready, sample_bit, mismatch, stuff_due, fault,

@@ -3,7 +3,9 @@
 // Length and prefix counts are logical bits, excluding an optional delimiter.
 module stream_rx (
     input logic clk, reset_n, running, go, start, freeze, clear,
+    /* verilator lint_off UNUSEDSIGNAL */
     input asic_pkg::profile_t cfg,
+    /* verilator lint_on UNUSEDSIGNAL */
     input logic [7:0] samples,
     output logic busy, done, error, ram_write,
     output logic [7:0] ram_address,
