@@ -6,7 +6,7 @@
     "RM_IHPSG13_1P_256x16_c2_bm_bist": {
       "instances": {
         "core.instruction_memory.sram": {"location": [3.36, 3.78], "orientation": "FS"},
-        "core.packet_memory.sram": {"location": [250.0, 3.78], "orientation": "FS"}
+        "core.packet_memory.sram": {"location": [250.64, 3.78], "orientation": "FS"}
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x16_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x16_c2_bm_bist.lef"],
