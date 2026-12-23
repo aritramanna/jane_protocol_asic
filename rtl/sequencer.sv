@@ -37,6 +37,9 @@ module sequencer (
     wire [2:0] dst = insn[8:6];
     wire [2:0] src = insn[5:3];
     wire [2:0] wait_pin = insn[9:7];
+    logic [7:0] dst_sel;
+    logic [15:0] dst_value;
+    logic dst_sample;
     wire [15:0] imm = {{7{insn[8]}}, insn[8:0]};
     wire [15:0] target_age = {4'b0, insn[11:0]};
     wire [16:0] address_sum = {1'b0, regs[insn[7:5]]} + {12'b0, insn[4:0]};
@@ -55,9 +58,31 @@ module sequencer (
     logic [7:0] fault;
     logic [16:0] alu;
 
+    // Decode the instruction destination once. The binary dst bits otherwise
+    // drive many independent register and pin muxes across the sequencer.
+    always_comb begin
+        dst_sel = 8'b0;
+        case (dst)
+            3'd0: dst_sel = 8'b0000_0001;
+            3'd1: dst_sel = 8'b0000_0010;
+            3'd2: dst_sel = 8'b0000_0100;
+            3'd3: dst_sel = 8'b0000_1000;
+            3'd4: dst_sel = 8'b0001_0000;
+            3'd5: dst_sel = 8'b0010_0000;
+            3'd6: dst_sel = 8'b0100_0000;
+            3'd7: dst_sel = 8'b1000_0000;
+        endcase
+        dst_value = 16'b0;
+        dst_sample = 1'b0;
+        for (int i = 0; i < 8; i++) begin
+            dst_value |= regs[i] & {16{dst_sel[i]}};
+            dst_sample |= samples[i] & dst_sel[i];
+        end
+    end
+
     assign ram_addr = address_sum[7:0];
     assign bus_data = regs[insn[10:8]];
-    assign operand_bit = regs[dst][0];
+    assign operand_bit = dst_value[0];
     assign cell_request = running && !pause_req && op == 14 && fn == 1 && armed;
     assign ram_write = retire && op == 12 && insn[11];
     assign csr_write = retire && op == 11 && insn[11];
@@ -71,11 +96,11 @@ module sequencer (
     always_comb begin
         case (fn)
             0: alu = {1'b0, regs[src]};
-            1: alu = {1'b0, regs[dst]} + {1'b0, regs[src]};
-            2, 6: alu = {1'b0, regs[dst]} - {1'b0, regs[src]};
-            3: alu = {1'b0, regs[dst] & regs[src]};
-            4: alu = {1'b0, regs[dst] | regs[src]};
-            5: alu = {1'b0, regs[dst] ^ regs[src]};
+            1: alu = {1'b0, dst_value} + {1'b0, regs[src]};
+            2, 6: alu = {1'b0, dst_value} - {1'b0, regs[src]};
+            3: alu = {1'b0, dst_value & regs[src]};
+            4: alu = {1'b0, dst_value | regs[src]};
+            5: alu = {1'b0, dst_value ^ regs[src]};
             default: alu = {1'b0, ~regs[src]};
         endcase
         if (op == 3) alu = {1'b0, regs[fn]} + {1'b0, imm};
@@ -87,7 +112,7 @@ module sequencer (
         fault = 0;
         case (op)
             0: if (insn[11:8] > 4) fault = 1;
-            4: if (pin_write && owned[dst]) fault = 2;
+            4: if (pin_write && |(owned & dst_sel)) fault = 2;
             5: stall = !wait_ok[insn[11:10]];
             6: begin
                 if (insn[11:0] == 0) fault = 1;
@@ -223,24 +248,30 @@ module sequencer (
                     1: regs[fn] <= {7'b0, insn[8:0]};
                     2, 3: begin
                         if (op == 3) regs[fn] <= alu[15:0];
-                        else if (fn != 6) regs[dst] <= alu[15:0];
                         zero <= alu[15:0] == 0;
                         if (op == 3 || fn == 1) carry <= alu[16];
                         else if (fn == 2 || fn == 6) carry <= ~alu[16];
                     end
                     4: begin
-                        if (pin_write) gpio_oe[dst] <= fn != 2;
+                        for (int i = 0; i < 8; i++) begin
+                            if (dst_sel[i]) begin
+                                if (pin_write) gpio_oe[i] <= fn != 2;
+                                case (fn)
+                                    0: gpio_data[i] <= 0;
+                                    1: gpio_data[i] <= 1;
+                                    3: gpio_data[i] <= !gpio_data[i];
+                                    4: gpio_data[i] <= regs[src][0];
+                                    6: gpio_data[i] <= tx_bit;
+                                    default: ;
+                                endcase
+                            end
+                        end
                         case (fn)
-                            0: gpio_data[dst] <= 0;
-                            1: gpio_data[dst] <= 1;
-                            3: gpio_data[dst] <= !gpio_data[dst];
-                            4: gpio_data[dst] <= regs[src][0];
                             5: begin
-                                regs[src] <= {15'b0, samples[dst]};
-                                zero <= !samples[dst];
+                                regs[src] <= {15'b0, dst_sample};
+                                zero <= !dst_sample;
                             end
                             6: begin
-                                gpio_data[dst] <= tx_bit;
                                 tx <= msb_first ? tx << 1 : tx >> 1;
                                 parity <= parity ^ tx_bit;
                             end
@@ -255,27 +286,41 @@ module sequencer (
                     7: if (age > target_age) late <= 1;
                     9: regs[fn] <= regs[fn] - 1'b1;
                     10: case (fn)
-                        0: tx <= regs[dst];
-                        1: regs[dst] <= rx;
+                        0: tx <= dst_value;
                         2: rx <= 0;
                         3: parity <= 0;
                         4, 5: begin
-                            regs[dst] <= fn == 4 ? regs[dst] << 1 : regs[dst] >> 1;
-                            carry <= fn == 4 ? regs[dst][15] : regs[dst][0];
-                            zero <= fn == 4 ? regs[dst][14:0] == 0 : regs[dst][15:1] == 0;
+                            carry <= fn == 4 ? dst_value[15] : dst_value[0];
+                            zero <= fn == 4 ? dst_value[14:0] == 0 : dst_value[15:1] == 0;
                         end
-                        7: regs[dst] <= {15'b0, parity};
+                        7: ; // Register write is decoded below.
                         default: ; // CRCBIT is handled by the bit engine.
                     endcase
                     11: if (!insn[11]) regs[insn[10:8]] <= csr_data;
                     12: if (!insn[11]) regs[insn[10:8]] <= ram_data;
-                    14: begin
-                        if (fn == 6) regs[dst] <= {15'b0, sample_bit};
-                        if (fn == 7) regs[dst] <= {8'b0, run_length};
-                    end
                     15: regs[fn][15:7] <= insn[8:0];
                     default: ;
                 endcase
+                // Keep register writes local to each decoded destination.
+                for (int i = 0; i < 8; i++) begin
+                    if (dst_sel[i]) begin
+                        case (op)
+                            2: if (fn != 6) regs[i] <= alu[15:0];
+                            10: case (fn)
+                                1: regs[i] <= rx;
+                                4: regs[i] <= dst_value << 1;
+                                5: regs[i] <= dst_value >> 1;
+                                7: regs[i] <= {15'b0, parity};
+                                default: ;
+                            endcase
+                            14: begin
+                                if (fn == 6) regs[i] <= {15'b0, sample_bit};
+                                if (fn == 7) regs[i] <= {8'b0, run_length};
+                            end
+                            default: ;
+                        endcase
+                    end
+                end
             end
             if (pin_clear) begin
                 gpio_data <= 0;
