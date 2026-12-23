@@ -5,19 +5,49 @@
   "MACROS": {
     "RM_IHPSG13_1P_256x16_c2_bm_bist": {
       "instances": {
-        "core.instruction_memory.sram": {"location": [3.36, 3.78], "orientation": "FS"},
-        "core.packet_memory.sram": {"location": [250.64, 3.78], "orientation": "FS"}
+        "core.instruction_memory.sram": {
+          "location": [
+            3.36,
+            3.78
+          ],
+          "orientation": "FS"
+        },
+        "core.packet_memory.sram": {
+          "location": [
+            250.64,
+            3.78
+          ],
+          "orientation": "FS"
+        }
       },
-      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x16_c2_bm_bist.gds"],
-      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x16_c2_bm_bist.lef"],
+      "gds": [
+        "pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x16_c2_bm_bist.gds"
+      ],
+      "lef": [
+        "pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x16_c2_bm_bist.lef"
+      ],
       "lib": {
-        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_typ_1p20V_25C.lib"],
-        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"],
-        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_slow_1p08V_125C.lib"]
-      }
+        "*_typ_*": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_typ_1p20V_25C.lib"
+        ],
+        "*_fast_*": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"
+        ],
+        "*_slow_*": [
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_slow_1p08V_125C.lib"
+        ]
+      },
+      "spice": [
+        "pdk_dir::libs.ref/sg13cmos5l_sram/cdl/RM_IHPSG13_1P_256x16_c2_bm_bist.cdl"
+      ]
     }
   },
-  "meta": {"flow": "Classic", "substituting_steps": {"+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes"}},
+  "meta": {
+    "flow": "Classic",
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes"
+    }
+  },
   "PDN_MACRO_CONNECTIONS": [
     "core.instruction_memory.sram VPWR VGND VDD! VSS!",
     "core.instruction_memory.sram VPWR VGND VDDARRAY! VSS!",
@@ -38,5 +68,7 @@
   "FP_PDN_MULTILAYER": 0,
   "RUN_CTS": 1,
   "MAGIC_DEF_LABELS": 0,
-  "MAGIC_WRITE_LEF_PINONLY": 1
+  "MAGIC_WRITE_LEF_PINONLY": 1,
+  "RUN_IRDROP_REPORT": false,
+  "RUN_LVS": true
 }
