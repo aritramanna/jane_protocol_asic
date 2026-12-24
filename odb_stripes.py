@@ -64,6 +64,7 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
     block = reader.block
     tech = reader.tech
     m = tech.findLayer(layer)
+    dbu = block.getDefUnits()
     core = block.getCoreArea()
     die = block.getDieArea()
     # Keep power stripes within TT precheck's 10 um edge rule while staying
@@ -72,7 +73,6 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
     core_ylo, core_yhi = core.yMin(), core.yMax()
     ylo = min(core_ylo, die.yMin() + edge_inset)
     yhi = max(core_yhi, die.yMax() - edge_inset)
-    dbu = block.getDefUnits()
     sram_layer = sram_layer or layer
     same_layer = sram_layer == layer
 
