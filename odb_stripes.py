@@ -64,8 +64,8 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
     block = reader.block
     tech = reader.tech
     m = tech.findLayer(layer)
-    core = block.getCoreArea()
-    ylo, yhi = core.yMin(), core.yMax()
+    die = block.getDieArea()
+    ylo, yhi = die.yMin(), die.yMax()
     dbu = block.getDefUnits()
     sram_layer = sram_layer or layer
     same_layer = sram_layer == layer
