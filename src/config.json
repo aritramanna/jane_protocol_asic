@@ -70,6 +70,6 @@
   "RUN_CTS": 1,
   "MAGIC_DEF_LABELS": 0,
   "MAGIC_WRITE_LEF_PINONLY": 1,
-  "RUN_IRDROP_REPORT": false,
+  "RUN_IRDROP_REPORT": true,
   "RUN_LVS": true
 }
