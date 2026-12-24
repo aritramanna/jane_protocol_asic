@@ -73,9 +73,9 @@ if { $::env(PDN_MULTILAYER) == 1 } {
         -voltage_domain CORE \
         {*}$arg_list
 
-    # Extend Metal4 power stripes to the die boundary so Tiny Tapeout's
-    # precheck pin rule (<= 10 um from top/bottom edge) passes.
-    set arg_list [list -extend_to_boundary]
+    set arg_list [list]
+    append_if_equals arg_list PDN_EXTEND_TO "core_ring" -extend_to_core_ring
+    append_if_equals arg_list PDN_EXTEND_TO "boundary" -extend_to_boundary
 
     add_pdn_stripe \
         -grid stdcell_grid \
@@ -113,9 +113,9 @@ if { $::env(PDN_MULTILAYER) == 1 } {
         -voltage_domain CORE \
         {*}$arg_list
 
-    # Extend Metal4 power stripes to the die boundary so Tiny Tapeout's
-    # precheck pin rule (<= 10 um from top/bottom edge) passes.
-    set arg_list [list -extend_to_boundary]
+    set arg_list [list]
+    append_if_equals arg_list PDN_EXTEND_TO "core_ring" -extend_to_core_ring
+    append_if_equals arg_list PDN_EXTEND_TO "boundary" -extend_to_boundary
 
     add_pdn_stripe \
         -grid stdcell_grid \

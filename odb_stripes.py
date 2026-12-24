@@ -64,8 +64,14 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
     block = reader.block
     tech = reader.tech
     m = tech.findLayer(layer)
+    core = block.getCoreArea()
     die = block.getDieArea()
-    ylo, yhi = die.yMin(), die.yMax()
+    # Keep power stripes within TT precheck's 10 um edge rule while staying
+    # clear of Metal4 signal pins placed along the top and bottom die edges.
+    edge_inset = int(5.0 * dbu)
+    core_ylo, core_yhi = core.yMin(), core.yMax()
+    ylo = min(core_ylo, die.yMin() + edge_inset)
+    yhi = max(core_yhi, die.yMax() - edge_inset)
     dbu = block.getDefUnits()
     sram_layer = sram_layer or layer
     same_layer = sram_layer == layer
@@ -255,7 +261,7 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
     full_tol = int(1.0 * dbu)
 
     def is_full(b):
-        return b.yMin() <= ylo + full_tol and b.yMax() >= yhi - full_tol
+        return b.yMin() <= core_ylo + full_tol and b.yMax() >= core_yhi - full_tol
 
     def xkey(b):
         return int(((b.xMin() + b.xMax()) // 2) // (0.01 * dbu))   # stripe centre, 0.01 um bins
@@ -304,6 +310,12 @@ def extend(reader, layer, sram_layer, clearance_um, stack_pitch, pin_face_margin
                     if b is not keep:
                         odb.dbSBox_destroy(b)
                         dropped += 1
+                if keep.yMin() > ylo or keep.yMax() < yhi:
+                    kx0, kx1 = keep.xMin(), keep.xMax()
+                    ky0, ky1 = min(keep.yMin(), ylo), max(keep.yMax(), yhi)
+                    odb.dbSBox_destroy(keep)
+                    keep = odb.dbSBox_create(swire, m, kx0, ky0, kx1, ky1, "STRIPE")
+                    extended += 1
             else:
                 if not (on_sram_column(x0, x1, net_name) and clear_of_rails(x0, x1, net_name) and clear_of_pins(x0, x1)):
                     print(f"[WARNING] {net_name}: partial-height stripe at x={cx/dbu:.2f} um is blocked from running "
