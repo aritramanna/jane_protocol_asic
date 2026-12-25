@@ -61,7 +61,6 @@ module protocol_asic #(
     output logic [NUM_PINS-1:0] uio_out,
     output logic [NUM_PINS-1:0] uio_oe
 );
-    import asic_pkg::*;
     localparam int REG_IDX_W = $clog2(NUM_REGS);
     logic reset_n, cpu_clear, bit_clear, tx_clear, rx_clear, pin_clear;
     logic system_reset, fault_clear, start_req, pause_req, step_req;
@@ -184,10 +183,10 @@ module protocol_asic #(
     // Drive code_page strictly from host_config_write (when halted) to avoid
     // a combinational loop through sequencer.retire -> csr_write -> config_write.
     assign cfg_code_page = system_reset ? '0 : write_value[PAGE_W-1:0];
-    assign set_code_page = system_reset || (host_config_write && csr_addr == ADDR_W'(CSR_PAGE) && !running);
+    assign set_code_page = system_reset || (host_config_write && csr_addr == ADDR_W'(asic_pkg::CSR_PAGE) && !running);
     // next_page latch updates on CSR_NEXT_PAGE write; takes effect on next BR/CALL.
     assign cfg_next_page = write_value[PAGE_W-1:0];
-    assign set_next_page = config_write && csr_addr == ADDR_W'(CSR_NEXT_PAGE);
+    assign set_next_page = config_write && csr_addr == ADDR_W'(asic_pkg::CSR_NEXT_PAGE);
     // Programmable pin-change trigger feeds both BR EVENT and outbound IRQ uo_out[1].
     assign trig_irq = |((rising | falling) & trig_mask);
     // Trace buffer capture modes: 0=pin edges, 1=stalls, 2=every cycle, 3=edges|stalls.
@@ -355,14 +354,14 @@ module protocol_asic #(
                     6: open_drain <= write_value[7:0];
                     7: msb_first <= write_value[0];
                     8: event_mask <= write_value[7:0];
-                    ADDR_W'(CSR_PAGE): data_page <= write_value[PAGE_W+1:2];
-                    ADDR_W'(CSR_BRK_CTRL): begin
+                    ADDR_W'(asic_pkg::CSR_PAGE): data_page <= write_value[PAGE_W+1:2];
+                    ADDR_W'(asic_pkg::CSR_BRK_CTRL): begin
                         brk_en   <= write_value[ADDR_W+PAGE_W];
                         brk_page <= write_value[ADDR_W +: PAGE_W];
                         brk_pc   <= write_value[ADDR_W-1:0];
                     end
-                    ADDR_W'(CSR_TRIG_MASK): trig_mask <= write_value[NUM_PINS-1:0];
-                    ADDR_W'(CSR_TRACE_CTRL): begin
+                    ADDR_W'(asic_pkg::CSR_TRIG_MASK): trig_mask <= write_value[NUM_PINS-1:0];
+                    ADDR_W'(asic_pkg::CSR_TRACE_CTRL): begin
                         trace_en   <= write_value[0];
                         trace_wrap <= write_value[1];
                         trace_mode <= write_value[3:2];
@@ -371,7 +370,7 @@ module protocol_asic #(
                             trace_full <= 1'b0;
                         end
                     end
-                    ADDR_W'(CSR_TRACE_ADDR): trace_read_addr <= write_value[TRACE_ADDR_W-1:0];
+                    ADDR_W'(asic_pkg::CSR_TRACE_ADDR): trace_read_addr <= write_value[TRACE_ADDR_W-1:0];
                     default: ;
                 endcase
             end
@@ -383,7 +382,7 @@ module protocol_asic #(
     // -------------------------------------------------------------------------
     for (genvar bank = 0; bank < NUM_PROFILES; bank++) begin : g_profile
         for (genvar word_id = 0; word_id < PROFILE_WORDS; word_id++) begin : g_word
-            localparam logic [DATA_W-1:0] MASK = profile_mask(word_id[4:0]);
+            localparam logic [DATA_W-1:0] MASK = asic_pkg::profile_mask(word_id[4:0]);
             localparam logic [7:0] ADDR = 32 + bank*32 + word_id;
             always_ff @(posedge clk or negedge reset_n) begin
                 if (!reset_n) profiles[bank][(word_id*16) +: 16] <= 0;
@@ -423,14 +422,14 @@ module protocol_asic #(
             21: csr_data = first_word;
             22: csr_data = second_word;
             23: csr_data = since_eop;
-            ADDR_W'(CSR_PAGE): csr_data = {{(DATA_W-3*PAGE_W){1'b0}}, next_page, data_page, code_page};
-            ADDR_W'(CSR_NEXT_PAGE): csr_data = {{(DATA_W-PAGE_W){1'b0}}, next_page};
-            ADDR_W'(CSR_BRK_CTRL): csr_data = {{(DATA_W-ADDR_W-PAGE_W-1){1'b0}}, brk_en, brk_page, brk_pc};
-            ADDR_W'(CSR_TRIG_MASK): csr_data = {{(DATA_W-NUM_PINS){1'b0}}, trig_mask};
-            ADDR_W'(CSR_TRACE_CTRL): csr_data = {{(DATA_W-4){1'b0}}, trace_mode, trace_wrap, trace_en};
-            ADDR_W'(CSR_TRACE_PTR): csr_data = {trace_full, {(DATA_W-TRACE_ADDR_W-1){1'b0}}, trace_ptr};
-            ADDR_W'(CSR_TRACE_ADDR): csr_data = {{(DATA_W-TRACE_ADDR_W){1'b0}}, trace_read_addr};
-            ADDR_W'(CSR_TRACE_DATA): csr_data = trace_data;
+            ADDR_W'(asic_pkg::CSR_PAGE): csr_data = {{(DATA_W-3*PAGE_W){1'b0}}, next_page, data_page, code_page};
+            ADDR_W'(asic_pkg::CSR_NEXT_PAGE): csr_data = {{(DATA_W-PAGE_W){1'b0}}, next_page};
+            ADDR_W'(asic_pkg::CSR_BRK_CTRL): csr_data = {{(DATA_W-ADDR_W-PAGE_W-1){1'b0}}, brk_en, brk_page, brk_pc};
+            ADDR_W'(asic_pkg::CSR_TRIG_MASK): csr_data = {{(DATA_W-NUM_PINS){1'b0}}, trig_mask};
+            ADDR_W'(asic_pkg::CSR_TRACE_CTRL): csr_data = {{(DATA_W-4){1'b0}}, trace_mode, trace_wrap, trace_en};
+            ADDR_W'(asic_pkg::CSR_TRACE_PTR): csr_data = {trace_full, {(DATA_W-TRACE_ADDR_W-1){1'b0}}, trace_ptr};
+            ADDR_W'(asic_pkg::CSR_TRACE_ADDR): csr_data = {{(DATA_W-TRACE_ADDR_W){1'b0}}, trace_read_addr};
+            ADDR_W'(asic_pkg::CSR_TRACE_DATA): csr_data = trace_data;
             default: csr_data = (csr_addr >= 32 && csr_addr < 160) ?
                 profiles[config_slot][(csr_addr[4:0]*16) +: 16] : 16'b0;
         endcase

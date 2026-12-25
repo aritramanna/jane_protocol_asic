@@ -193,3 +193,10 @@ Chronological and categorized record of all major silicon, gate-level simulation
 - **Root Cause:** IEEE 1800 SystemVerilog forbids chaining a bit/part select directly after a range select (`cfg[(PROF_X*DATA_W) +: 16][hi:lo]` and `profiles[slot][0 +: DATA_W][NUM_PINS-1:0]`). Verilator accepted it leniently, but `slang` (used by LibreLane/`ttihp27a`) fails with **42 errors** (`cannot chain select expressions after a range select`).
 - **Fix:** Replaced all 42 chained selects with single indexed part-selects/bit-selects (`cfg[(PROF_X*DATA_W) + lo +: width]`, `cfg[(PROF_X*DATA_W) + b]`, and `profiles[slot][NUM_PINS-1:0]`) across both `rtl/` and `src/`.
 - **Status:** Fixed and verified (`slang 12.1.0`: **0 errors, 0 warnings**; Verilator `-Wall`: **0 errors, 0 warnings**).
+
+### BUG-24 — LibreLane Classic Yosys Rejected `import asic_pkg::*;` in `src/*.sv`
+- **Where:** `src/bit_engine.sv`, `src/protocol_asic.sv`, `src/sequencer.sv`, `src/stream_rx.sv`, `src/stream_tx.sv`, `src/swd_target.sv`
+- **Found in:** GitHub Actions GDS run `51856401861` (`e428c25`) — failed at synthesis in ~2 min (`src/bit_engine.sv:54: ERROR: syntax error, unexpected TOK_IMPORT`)
+- **Root Cause:** Tiny Tapeout `tt-gds-action@ttihp27a` (LibreLane) parses `src/*.sv` with classic Yosys (`read_verilog -sv`), not `yosys-slang`. Classic Yosys rejects `import asic_pkg::*;` inside module bodies.
+- **Fix:** Removed `import asic_pkg::*;` from the 6 `src/*.sv` synthesis copies and qualified package references with `asic_pkg::` (matching earlier commit `7b3af09`), leaving `rtl/*.sv` clean.
+- **Status:** Fixed and verified (`yosys 0.72+113` `read_verilog -sv -DSYNTHESIS; hierarchy -check; proc; check -assert`: **RC=0**; `slang 12.1.0`: **0 errors, 0 warnings**).

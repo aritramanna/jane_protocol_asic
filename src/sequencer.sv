@@ -112,7 +112,6 @@ module sequencer #(
     output logic                        clear_run,
     output logic                        operand_bit
 );
-    import asic_pkg::*;
     localparam int REG_IDX_W   = $clog2(NUM_REGS);
     localparam int PIN_IDX_W   = $clog2(NUM_PINS);
     localparam int STACK_IDX_W = $clog2(STACK_DEPTH);
@@ -171,7 +170,7 @@ module sequencer #(
     assign imm_reg     = insn[INSN_W-OP_W-1 -: REG_IDX_W];
     assign dst         = insn[INSN_W-OP_W-FN_W-1 -: REG_IDX_W];
     assign pin         = insn[INSN_W-OP_W-FN_W-1 -: PIN_IDX_W];
-    assign src         = (op == OP_GPIO) ? insn[2 +: REG_IDX_W]
+    assign src         = (op == asic_pkg::OP_GPIO) ? insn[2 +: REG_IDX_W]
                                          : insn[1 +: REG_IDX_W];
     assign mem_reg     = insn[INSN_W-OP_W-2 -: REG_IDX_W];
     assign mem_base    = insn[MEM_OFF_W +: REG_IDX_W];
@@ -194,8 +193,8 @@ module sequencer #(
     assign wait_ok     = {falling[wait_pin], rising[wait_pin],
                           samples[wait_pin], !samples[wait_pin]};
     assign busy        = stream_busy || armed;
-    assign pin_write   = op == OP_GPIO && fn != 5 && fn != 7;
-    assign halt        = op == OP_SYS && insn[11:8] == 0;
+    assign pin_write   = op == asic_pkg::OP_GPIO && fn != 5 && fn != 7;
+    assign halt        = op == asic_pkg::OP_SYS && insn[11:8] == 0;
 
     // -------------------------------------------------------------------------
     // One-hot destination register and GPIO pin decode
@@ -218,15 +217,15 @@ module sequencer #(
     assign ram_addr = address_sum[DMEM_ADDR_W-1:0];
     assign bus_data = regs[mem_reg];
     assign operand_bit = dst_value[0];
-    assign cell_request = running && !pause_req && op == OP_BIT && fn == 1 && armed;
-    assign ram_write = retire && op == OP_MEM && insn[11];
-    assign csr_write = retire && op == OP_CSR && insn[11];
-    assign launch = retire && op == OP_START;
-    assign arm = retire && op == OP_BIT && fn == 0;
-    assign disarm = retire && op == OP_BIT && fn == 2;
-    assign crc_init = retire && op == OP_BIT && fn == 4;
-    assign clear_run = retire && op == OP_BIT && fn == 5;
-    assign crc_bit = retire && op == OP_SHIFT && fn == 6;
+    assign cell_request = running && !pause_req && op == asic_pkg::OP_BIT && fn == 1 && armed;
+    assign ram_write = retire && op == asic_pkg::OP_MEM && insn[11];
+    assign csr_write = retire && op == asic_pkg::OP_CSR && insn[11];
+    assign launch = retire && op == asic_pkg::OP_START;
+    assign arm = retire && op == asic_pkg::OP_BIT && fn == 0;
+    assign disarm = retire && op == asic_pkg::OP_BIT && fn == 2;
+    assign crc_init = retire && op == asic_pkg::OP_BIT && fn == 4;
+    assign clear_run = retire && op == asic_pkg::OP_BIT && fn == 5;
+    assign crc_bit = retire && op == asic_pkg::OP_SHIFT && fn == 6;
 
     // -------------------------------------------------------------------------
     // ALU datapath (shared by OP_ALU and OP_ADDI)
@@ -241,7 +240,7 @@ module sequencer #(
             5: alu = {1'b0, dst_value ^ regs[src]};
             default: alu = {1'b0, ~regs[src]};
         endcase
-        if (op == OP_ADDI) alu = {1'b0, regs[imm_reg]} + {1'b0, imm};
+        if (op == asic_pkg::OP_ADDI) alu = {1'b0, regs[imm_reg]} + {1'b0, imm};
     end
 
     // -------------------------------------------------------------------------
@@ -250,33 +249,33 @@ module sequencer #(
     // -------------------------------------------------------------------------
     always_comb begin
         stall = 0;
-        fault = FAULT_NONE;
+        fault = asic_pkg::FAULT_NONE;
         case (op)
-            OP_SYS: begin
+            asic_pkg::OP_SYS: begin
                 if (insn[11:8] == 5) begin
-                    if (sp == STACK_PTR_W'(STACK_DEPTH)) fault = FAULT_STACK; // CALL stack overflow
+                    if (sp == STACK_PTR_W'(STACK_DEPTH)) fault = asic_pkg::FAULT_STACK; // CALL stack overflow
                 end else if (insn[11:8] == 6) begin
-                    if (|insn[ADDR_W-1:0]) fault = FAULT_ILLEGAL; // RET takes no operand
-                    else if (sp == '0) fault = FAULT_STACK; // RET stack underflow
-                end else if (insn[11:8] > 4) fault = FAULT_ILLEGAL;
+                    if (|insn[ADDR_W-1:0]) fault = asic_pkg::FAULT_ILLEGAL; // RET takes no operand
+                    else if (sp == '0) fault = asic_pkg::FAULT_STACK; // RET stack underflow
+                end else if (insn[11:8] > 4) fault = asic_pkg::FAULT_ILLEGAL;
             end
-            OP_GPIO: if (pin_write && |(owned & pin_sel)) fault = FAULT_CONFLICT;
-            OP_WAIT: stall = !wait_ok[insn[11:10]];
-            OP_DELAY: begin
-                if (insn[11:0] == 0) fault = FAULT_ILLEGAL;
+            asic_pkg::OP_GPIO: if (pin_write && |(owned & pin_sel)) fault = asic_pkg::FAULT_CONFLICT;
+            asic_pkg::OP_WAIT: stall = !wait_ok[insn[11:10]];
+            asic_pkg::OP_DELAY: begin
+                if (insn[11:0] == 0) fault = asic_pkg::FAULT_ILLEGAL;
                 stall = (delay_left == 0) ? insn[11:0] > 1 : delay_left > 1;
             end
-            OP_AT: stall = age < target_age;
-            OP_CSR: if (insn[11] && busy) fault = FAULT_CONFLICT;
-            OP_MEM: begin
+            asic_pkg::OP_AT: stall = age < target_age;
+            asic_pkg::OP_CSR: if (insn[11] && busy) fault = asic_pkg::FAULT_CONFLICT;
+            asic_pkg::OP_MEM: begin
                 stall = !insn[11] && !load_pending;
-                if (stream_busy || |address_sum[DATA_W:DMEM_ADDR_W]) fault = FAULT_MEM;
+                if (stream_busy || |address_sum[DATA_W:DMEM_ADDR_W]) fault = asic_pkg::FAULT_MEM;
             end
-            OP_START: if (busy || |insn[8:0]) fault = FAULT_CONFLICT;
-            OP_BIT: case (fn)
-                0: if (busy) fault = FAULT_CONFLICT;
+            asic_pkg::OP_START: if (busy || |insn[8:0]) fault = asic_pkg::FAULT_CONFLICT;
+            asic_pkg::OP_BIT: case (fn)
+                0: if (busy) fault = asic_pkg::FAULT_CONFLICT;
                 1: begin
-                    if (!armed) fault = FAULT_CELL;
+                    if (!armed) fault = asic_pkg::FAULT_CELL;
                     stall = !sample_ready;
                 end
                 3: stall = !stream_done;
@@ -286,9 +285,9 @@ module sequencer #(
         endcase
         // DISARM on the boundary is the legal way to finish a full last
         // bit. Missing a CELL on any other active boundary is an underrun.
-        if (engine_fault && !(op == OP_BIT && fn == 2)) fault = FAULT_CELL;
-        if (stall && watchdog != 0 && elapsed >= watchdog - 1'b1) fault = FAULT_WATCHDOG;
-        retire = running && !stall && fault == FAULT_NONE && !stop && !cpu_clear && !pause_req && !brk_hit;
+        if (engine_fault && !(op == asic_pkg::OP_BIT && fn == 2)) fault = asic_pkg::FAULT_CELL;
+        if (stall && watchdog != 0 && elapsed >= watchdog - 1'b1) fault = asic_pkg::FAULT_WATCHDOG;
+        retire = running && !stall && fault == asic_pkg::FAULT_NONE && !stop && !cpu_clear && !pause_req && !brk_hit;
         next_pc = pc;
         next_imem_addr = {code_page, pc};
         if (go) begin
@@ -299,30 +298,30 @@ module sequencer #(
         end else if (retire) begin
             next_pc = pc + 1'b1;
             next_imem_addr = {code_page, pc + 1'b1};
-            if (op == OP_SYS && insn[11:8] == 5) begin // CALL (cross-page via next_page)
+            if (op == asic_pkg::OP_SYS && insn[11:8] == 5) begin // CALL (cross-page via next_page)
                 next_pc = insn[7:0];
                 next_imem_addr = {next_page, insn[7:0]};
             end
-            if (op == OP_SYS && insn[11:8] == 6) begin // RET (restores page + pc)
+            if (op == asic_pkg::OP_SYS && insn[11:8] == 6) begin // RET (restores page + pc)
                 next_pc = pop_entry[ADDR_W-1:0];
                 next_imem_addr = pop_entry;
             end
-            if (op == OP_BR && conditions[insn[11:8]]) begin // BR (cross-page via next_page)
+            if (op == asic_pkg::OP_BR && conditions[insn[11:8]]) begin // BR (cross-page via next_page)
                 next_pc = insn[7:0];
                 next_imem_addr = {next_page, insn[7:0]};
             end
-            if (op == OP_DJNZ && regs[imm_reg] != 1) begin // DJNZ (same page)
+            if (op == asic_pkg::OP_DJNZ && regs[imm_reg] != 1) begin // DJNZ (same page)
                 next_pc = insn[7:0];
                 next_imem_addr = {code_page, insn[7:0]};
             end
         end
         clear_rise = 0;
         clear_fall = 0;
-        if (retire && op == OP_SYS && insn[11:8] == 3) begin
+        if (retire && op == asic_pkg::OP_SYS && insn[11:8] == 3) begin
             clear_rise = insn[7:0];
             clear_fall = insn[7:0];
         end
-        if (retire && op == OP_WAIT) begin
+        if (retire && op == asic_pkg::OP_WAIT) begin
             if (insn[11:10] == 2) clear_rise[wait_pin] = 1;
             if (insn[11:10] == 3) clear_fall[wait_pin] = 1;
         end
@@ -403,13 +402,13 @@ module sequencer #(
             if (fault_clear) cause <= 0;
             if (age != '1) age <= age + 1'b1;
             elapsed <= stall ? elapsed + 1'b1 : 0;
-            load_pending <= stall && op == OP_MEM;
+            load_pending <= stall && op == asic_pkg::OP_MEM;
             delay_left <= 0;
-            if (op == OP_DELAY && stall)
+            if (op == asic_pkg::OP_DELAY && stall)
                 delay_left <= (delay_left == 0 ? insn[11:0] : delay_left) - 1'b1;
             // Do not restore stale GPIO enables when a stream finishes.
             gpio_oe <= gpio_oe & ~owned;
-            if (stop || fault != FAULT_NONE) begin
+            if (stop || fault != asic_pkg::FAULT_NONE) begin
                 pc <= pc;
                 running <= 0;
                 paused <= 0;
@@ -430,7 +429,7 @@ module sequencer #(
                 paused <= 0;
                 stepping <= 0;
                 gpio_oe <= 0;
-                cause <= FAULT_NONE;
+                cause <= asic_pkg::FAULT_NONE;
                 fault_pc <= pc;
             end else if (retire) begin
                 // Count completed instructions, never fetches or stall cycles.
@@ -441,7 +440,7 @@ module sequencer #(
                     stepping <= 0;
                 end
                 case (op)
-                    OP_SYS: begin
+                    asic_pkg::OP_SYS: begin
                         if (insn[11:8] == 2) age <= 1;
                         if (insn[11:8] == 4) message <= insn[7:0];
                         if (insn[11:8] == 5) begin
@@ -455,15 +454,15 @@ module sequencer #(
                             next_page <= pop_entry[ADDR_W +: PAGE_W];
                         end
                     end
-                    OP_BR: if (conditions[insn[11:8]]) code_page <= next_page;
-                    OP_LDI: regs[imm_reg] <= {{(DATA_W-IMM_W){1'b0}}, insn[IMM_W-1:0]};
-                    OP_ALU, OP_ADDI: begin
-                        if (op == OP_ADDI) regs[imm_reg] <= alu[DATA_W-1:0];
+                    asic_pkg::OP_BR: if (conditions[insn[11:8]]) code_page <= next_page;
+                    asic_pkg::OP_LDI: regs[imm_reg] <= {{(DATA_W-IMM_W){1'b0}}, insn[IMM_W-1:0]};
+                    asic_pkg::OP_ALU, asic_pkg::OP_ADDI: begin
+                        if (op == asic_pkg::OP_ADDI) regs[imm_reg] <= alu[DATA_W-1:0];
                         zero <= alu[DATA_W-1:0] == '0;
-                        if (op == OP_ADDI || fn == 1) carry <= alu[DATA_W];
+                        if (op == asic_pkg::OP_ADDI || fn == 1) carry <= alu[DATA_W];
                         else if (fn == 2 || fn == 6) carry <= ~alu[DATA_W];
                     end
-                    OP_GPIO: begin
+                    asic_pkg::OP_GPIO: begin
                         for (int i = 0; i < NUM_PINS; i++) begin
                             if (pin_sel[i]) begin
                                 if (pin_write) gpio_oe[i] <= fn != 2;
@@ -494,9 +493,9 @@ module sequencer #(
                             default: ; // RELEASE only changes the output enable.
                         endcase
                     end
-                    OP_AT: if (age > target_age) late <= 1;
-                    OP_DJNZ: regs[imm_reg] <= regs[imm_reg] - 1'b1;
-                    OP_SHIFT: case (fn)
+                    asic_pkg::OP_AT: if (age > target_age) late <= 1;
+                    asic_pkg::OP_DJNZ: regs[imm_reg] <= regs[imm_reg] - 1'b1;
+                    asic_pkg::OP_SHIFT: case (fn)
                         0: tx <= dst_value;
                         2: rx <= 0;
                         3: parity <= 0;
@@ -507,27 +506,27 @@ module sequencer #(
                         7: ; // Register write is decoded below.
                         default: ; // CRCBIT is handled by the bit engine.
                     endcase
-                    OP_CSR: begin
+                    asic_pkg::OP_CSR: begin
                         if (!insn[11]) regs[mem_reg] <= csr_data;
                         else if (set_next_page) next_page <= cfg_next_page;
                     end
-                    OP_MEM: if (!insn[11]) regs[mem_reg] <= ram_data;
-                    OP_LHI: regs[imm_reg][DATA_W-1:IMM_W] <= insn[IMM_W-1:0];
+                    asic_pkg::OP_MEM: if (!insn[11]) regs[mem_reg] <= ram_data;
+                    asic_pkg::OP_LHI: regs[imm_reg][DATA_W-1:IMM_W] <= insn[IMM_W-1:0];
                     default: ;
                 endcase
                 // Keep register writes local to each decoded destination.
                 for (int i = 0; i < NUM_REGS; i++) begin
                     if (dst_sel[i]) begin
                         case (op)
-                            OP_ALU: if (fn != 6) regs[i] <= alu[DATA_W-1:0];
-                            OP_SHIFT: case (fn)
+                            asic_pkg::OP_ALU: if (fn != 6) regs[i] <= alu[DATA_W-1:0];
+                            asic_pkg::OP_SHIFT: case (fn)
                                 1: regs[i] <= rx;
                                 4: regs[i] <= dst_value << 1;
                                 5: regs[i] <= dst_value >> 1;
                                 7: regs[i] <= {15'b0, parity};
                                 default: ;
                             endcase
-                            OP_BIT: begin
+                            asic_pkg::OP_BIT: begin
                                 if (fn == 6) regs[i] <= {15'b0, sample_bit};
                                 if (fn == 7) regs[i] <= {8'b0, run_length};
                             end

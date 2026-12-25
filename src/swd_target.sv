@@ -35,10 +35,9 @@ module swd_target #(
     input  logic                    writable,
     input  logic                    blocked
 );
-    import asic_pkg::*;
     localparam logic [2:0] OK = 1, WAIT_ACK = 2, FAULT = 4;
 
-    swd_state_t state;
+    asic_pkg::swd_state_t state;
     logic [1:0] meta, sampled;
     logic old_clock;
     logic rise;
@@ -67,7 +66,7 @@ module swd_target #(
     assign transfer = ap && offset == 3;
     assign valid_request = din && !request[6] && !(^request[5:1]);
     assign invalid_write = |shift[SWD_WORD_W-1:DATA_W];
-    assign commit = selected && rise && state == SWD_WRITE_PARITY && din == parity;
+    assign commit = selected && rise && state == asic_pkg::SWD_WRITE_PARITY && din == parity;
     assign write_enable = commit && transfer && !invalid_write && mapped && writable && !blocked;
     assign write_data = shift[DATA_W-1:0];
 
@@ -81,7 +80,7 @@ module swd_target #(
             old_clock <= 0;
             drive <= 0;
             value <= 0;
-            state <= SWD_IDLE;
+            state <= asic_pkg::SWD_IDLE;
             count <= 0;
             request <= 0;
             ones <= 0;
@@ -97,38 +96,38 @@ module swd_target #(
             old_clock <= sampled[1];
             if (!selected) begin
                 drive <= 0;
-                state <= SWD_IDLE;
+                state <= asic_pkg::SWD_IDLE;
                 ones <= 0;
             end else if (fall) begin
-                drive <= state == SWD_ACK || state == SWD_READ_BITS || state == SWD_READ_PARITY;
+                drive <= state == asic_pkg::SWD_ACK || state == asic_pkg::SWD_READ_BITS || state == asic_pkg::SWD_READ_PARITY;
                 case (state)
-                    SWD_ACK: value <= ack[count[1:0]];
-                    SWD_READ_BITS: value <= shift[0];
-                    SWD_READ_PARITY: value <= parity;
+                    asic_pkg::SWD_ACK: value <= ack[count[1:0]];
+                    asic_pkg::SWD_READ_BITS: value <= shift[0];
+                    asic_pkg::SWD_READ_PARITY: value <= parity;
                     default: value <= 0;
                 endcase
             end else if (rise) begin
                 if (!din) ones <= 0;
                 else if (ones < 50) ones <= ones + 1'b1;
                 if (din && ones >= 49) begin
-                    state <= SWD_LINE_RESET;
+                    state <= asic_pkg::SWD_LINE_RESET;
                     sticky <= 0;
                     posted <= 0;
                     address <= 0;
                 end else case (state)
-                    SWD_LINE_RESET: if (!din) state <= SWD_IDLE;
-                    SWD_IDLE: if (din) begin
+                    asic_pkg::SWD_LINE_RESET: if (!din) state <= asic_pkg::SWD_IDLE;
+                    asic_pkg::SWD_IDLE: if (din) begin
                         count <= 1;
-                        state <= SWD_HEADER;
+                        state <= asic_pkg::SWD_HEADER;
                     end
-                    SWD_HEADER: begin
+                    asic_pkg::SWD_HEADER: begin
                         if (count < 7) begin
                             request[count[2:0]] <= din;
                             count <= count + 1'b1;
                         end else if (!valid_request) begin
-                            state <= SWD_IDLE;
+                            state <= asic_pkg::SWD_IDLE;
                         end else begin
-                            state <= SWD_TURN;
+                            state <= asic_pkg::SWD_TURN;
                             ack <= OK;
                             if (ap && (sticky || offset == 2 || (!reading && offset == 0)))
                                 ack <= FAULT;
@@ -137,11 +136,11 @@ module swd_target #(
                             else if (transfer && blocked) ack <= WAIT_ACK;
                         end
                     end
-                    SWD_TURN: begin
-                        state <= SWD_ACK;
+                    asic_pkg::SWD_TURN: begin
+                        state <= asic_pkg::SWD_ACK;
                         count <= 0;
                         if (reading && ack == OK) begin
-                            shift <= ap ? {16'b0, posted} : dp_read(offset, IDENT, sticky, posted);
+                            shift <= ap ? {16'b0, posted} : asic_pkg::dp_read(offset, IDENT, sticky, posted);
                             if (ap) case (offset)
                                 0: posted <= 1; // fixed halfword size, no increment
                                 1: posted <= address;
@@ -149,27 +148,27 @@ module swd_target #(
                             endcase
                         end
                     end
-                    SWD_ACK: begin
+                    asic_pkg::SWD_ACK: begin
                         count <= count + 1'b1;
                         if (count == 2) begin
                             count <= 0;
                             parity <= 0;
-                            state <= (ack == OK && reading) ? SWD_READ_BITS : SWD_RETURN_BUS;
+                            state <= (ack == OK && reading) ? asic_pkg::SWD_READ_BITS : asic_pkg::SWD_RETURN_BUS;
                         end
                     end
-                    SWD_READ_BITS, SWD_WRITE_BITS: begin
+                    asic_pkg::SWD_READ_BITS, asic_pkg::SWD_WRITE_BITS: begin
                         parity <= parity ^ (reading ? shift[0] : din);
                         shift <= {din, shift[31:1]};
                         count <= count + 1'b1;
-                        if (count == 31) state <= reading ? SWD_READ_PARITY : SWD_WRITE_PARITY;
+                        if (count == 31) state <= reading ? asic_pkg::SWD_READ_PARITY : asic_pkg::SWD_WRITE_PARITY;
                     end
-                    SWD_READ_PARITY: state <= SWD_RETURN_BUS;
-                    SWD_RETURN_BUS: begin
+                    asic_pkg::SWD_READ_PARITY: state <= asic_pkg::SWD_RETURN_BUS;
+                    asic_pkg::SWD_RETURN_BUS: begin
                         count <= 0;
-                        state <= (!reading && ack == OK) ? SWD_WRITE_BITS : SWD_IDLE;
+                        state <= (!reading && ack == OK) ? asic_pkg::SWD_WRITE_BITS : asic_pkg::SWD_IDLE;
                     end
-                    SWD_WRITE_PARITY: begin
-                        state <= SWD_IDLE;
+                    asic_pkg::SWD_WRITE_PARITY: begin
+                        state <= asic_pkg::SWD_IDLE;
                         if (din != parity) sticky <= 1;
                         else if (ap) begin
                             if (invalid_write) sticky <= 1;
@@ -178,7 +177,7 @@ module swd_target #(
                         end else if (offset == 0 && shift[2]) sticky <= 0;
                         else if (offset == 2 && shift != 0) sticky <= 1;
                     end
-                    default: state <= SWD_IDLE;
+                    default: state <= asic_pkg::SWD_IDLE;
                 endcase
             end
         end

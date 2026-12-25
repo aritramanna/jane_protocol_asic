@@ -51,7 +51,6 @@ module bit_engine #(
     output logic [DATA_W-1:0]               phase,
     output logic [CRC_W-1:0]                crc
 );
-    import asic_pkg::*;
     logic started, previous, driven, corrected;
     logic [DATA_W-1:0] period, sample_at;
     logic rx_bit;
@@ -62,21 +61,21 @@ module bit_engine #(
     logic [15:0] early_adjust;
     logic resync;
 
-    assign rx_bit = samples[cfg[(PROF_PINS*DATA_W) + 4 +: 3]];
+    assign rx_bit = samples[cfg[(asic_pkg::PROF_PINS*DATA_W) + 4 +: 3]];
     assign edge_down = previous && !rx_bit;
-    assign first_start = cell_request && (!cfg[PROF_TRIGGER*DATA_W] || edge_down);
+    assign first_start = cell_request && (!cfg[asic_pkg::PROF_TRIGGER*DATA_W] || edge_down);
     assign boundary = started && phase >= period - 1'b1;
-    assign late_adjust = phase + 1'b1 < cfg[(PROF_CORRECT*DATA_W) +: 16] ? phase + 1'b1 : cfg[(PROF_CORRECT*DATA_W) +: 16];
-    assign early_adjust = period - phase - 1'b1 < cfg[(PROF_CORRECT*DATA_W) +: 16] ?
-                          period - phase - 1'b1 : cfg[(PROF_CORRECT*DATA_W) +: 16];
-    assign resync = started && edge_down && driven && !corrected && cfg[(PROF_CORRECT*DATA_W) +: 16] != 0;
+    assign late_adjust = phase + 1'b1 < cfg[(asic_pkg::PROF_CORRECT*DATA_W) +: 16] ? phase + 1'b1 : cfg[(asic_pkg::PROF_CORRECT*DATA_W) +: 16];
+    assign early_adjust = period - phase - 1'b1 < cfg[(asic_pkg::PROF_CORRECT*DATA_W) +: 16] ?
+                          period - phase - 1'b1 : cfg[(asic_pkg::PROF_CORRECT*DATA_W) +: 16];
+    assign resync = started && edge_down && driven && !corrected && cfg[(asic_pkg::PROF_CORRECT*DATA_W) +: 16] != 0;
 
     assign ready = started && phase + 1'b1 == sample_at;
-    assign stuff_due = cfg[(PROF_STUFF*DATA_W) +: 8] != 0 && run_length == cfg[(PROF_STUFF*DATA_W) +: 8];
-    assign enables = started ? cfg[(PROF_MASK*DATA_W) +: 8] : 0;
+    assign stuff_due = cfg[(asic_pkg::PROF_STUFF*DATA_W) +: 8] != 0 && run_length == cfg[(asic_pkg::PROF_STUFF*DATA_W) +: 8];
+    assign enables = started ? cfg[(asic_pkg::PROF_MASK*DATA_W) +: 8] : 0;
     assign data = driven ? enables : 0;
     assign fault = armed && ((boundary && !cell_request) ||
-                   cfg[(PROF_SAMPLE*DATA_W) +: 16] == 0 || cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || cfg[(PROF_CORRECT*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] - cfg[(PROF_SAMPLE*DATA_W) +: 16]);
+                   cfg[(asic_pkg::PROF_SAMPLE*DATA_W) +: 16] == 0 || cfg[(asic_pkg::PROF_SAMPLE*DATA_W) +: 16] >= cfg[(asic_pkg::PROF_PERIOD*DATA_W) +: 16] || cfg[(asic_pkg::PROF_CORRECT*DATA_W) +: 16] >= cfg[(asic_pkg::PROF_PERIOD*DATA_W) +: 16] - cfg[(asic_pkg::PROF_SAMPLE*DATA_W) +: 16]);
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
@@ -107,10 +106,10 @@ module bit_engine #(
                 mismatch <= 0;
                 sample_bit <= 0;
             end
-            if (crc_init) crc <= {cfg[(PROF_SEED_HI*DATA_W) +: 16], cfg[(PROF_SEED_LO*DATA_W) +: 16]};
+            if (crc_init) crc <= {cfg[(asic_pkg::PROF_SEED_HI*DATA_W) +: 16], cfg[(asic_pkg::PROF_SEED_LO*DATA_W) +: 16]};
             else if (crc_bit)
-                crc <= crc_step(crc, {cfg[(PROF_POLY_HI*DATA_W) +: 16], cfg[(PROF_POLY_LO*DATA_W) +: 16]}, cfg[(PROF_CRC*DATA_W) +: 6],
-                                cfg[(PROF_CRC*DATA_W) + 6], operand_bit);
+                crc <= asic_pkg::crc_step(crc, {cfg[(asic_pkg::PROF_POLY_HI*DATA_W) +: 16], cfg[(asic_pkg::PROF_POLY_LO*DATA_W) +: 16]}, cfg[(asic_pkg::PROF_CRC*DATA_W) +: 6],
+                                cfg[(asic_pkg::PROF_CRC*DATA_W) + 6], operand_bit);
             if (clear_run) run_length <= 0;
             if (!running || disarm || arm) begin
                 armed <= arm;
@@ -121,8 +120,8 @@ module bit_engine #(
                     phase <= 0;
                     started <= 1;
                     driven <= operand_bit;
-                    period <= cfg[(PROF_PERIOD*DATA_W) +: 16];
-                    sample_at <= cfg[(PROF_SAMPLE*DATA_W) +: 16];
+                    period <= cfg[(asic_pkg::PROF_PERIOD*DATA_W) +: 16];
+                    sample_at <= cfg[(asic_pkg::PROF_SAMPLE*DATA_W) +: 16];
                     corrected <= 0;
                 end else if (started) begin
                     phase <= phase + 1'b1;

@@ -504,7 +504,7 @@ The implemented RTL in `rtl/` and `src/` extends the original `2 × 256×16` / 8
   - `CLOCK_PERIOD: 40` ns (`25 MHz` slow-corner signoff target; `DRT_OPT_ITERS: 40`, `PL_TARGET_DENSITY_PCT: 50`).
   - `make lint -Wall`: **0 warnings, 0 errors**.
   - RTL UVM regression (`rtl/*.sv`): **293 / 293 PASS · `2,363,553` checks · `0` mismatches · `UVM_ERROR=0` · `UVM_FATAL=0`** (functional coverage: **`245 / 245` bins = `100.00%`** across `isa`, `faults`, `paging_mem`, `ext`, `streams`, `host_swd`).
-  - IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro-model regression (`src/*.sv` + `-DSYNTHESIS -DFUNCTIONAL`): **292 / 292 PASS · `2,363,262` checks · `0` mismatches** (293/293 pending final post-PnR GLS).
+  - IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro-model regression (`src/*.sv` + `-DSYNTHESIS -DFUNCTIONAL`): **293 / 293 PASS · `2,363,553` checks · `0` mismatches**.
   - CDC/RDC hardening: 2-FF synchronizer on `ui_in[7:3]` before `CSR 13` readback (`ui_meta → ui_sync`) and immediate stream `freeze` on `brk_hit_out`.
   - Full top-down parameterization (`tb_top` → `protocol_asic` → child modules), `logic` + `assign` (zero `wire`), centralized `asic_pkg` enums/`PROF_*` offsets/pure helpers, and matching UVM `protocol_test_pkg`.
   - Earlier 8-register baseline run `51831730511` (`CLOCK_PERIOD: 36` ns) cleared setup, hold, KLayout DRC, and LVS (only 6 routing DRC errors remained at `DRT_OPT_ITERS: 20`).
