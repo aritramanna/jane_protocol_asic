@@ -1,5 +1,5 @@
 {
-  "CLOCK_PERIOD": 28,
+  "CLOCK_PERIOD": 36,
   "CLOCK_PORT": "clk",
   "PL_TARGET_DENSITY_PCT": 50,
   "MACROS": {
