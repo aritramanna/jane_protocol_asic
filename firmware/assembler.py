@@ -11,6 +11,30 @@ SHIFT = "TXLOAD RXREAD RXCLR PARCLR SHL SHR CRCBIT PARRD".split()
 BIT = "ARM CELL DISARM JOIN CRCINIT RUNCLR SAMPLE TAG".split()
 CONDITIONS = "ALWAYS Z NZ C NC SAMPLE !SAMPLE MISMATCH STUFF DONE ERROR LATE PARITY !PARITY EVENT !EVENT".split()
 
+# Extension CSR addresses (matches rtl/asic_pkg.sv).
+CSR_PAGE       = 24
+CSR_NEXT_PAGE  = 25
+CSR_BRK_CTRL   = 26
+CSR_TRIG_MASK  = 27
+CSR_TRACE_CTRL = 28
+CSR_TRACE_PTR  = 29
+CSR_TRACE_ADDR = 30
+CSR_TRACE_DATA = 31
+
+
+def far_call(page, temp_reg, target_addr):
+    """Emit a deterministic cross-page CALL via CSR_NEXT_PAGE."""
+    return [f"LDI {temp_reg},{field(page, 2)}",
+            f"CSRW {temp_reg},{CSR_NEXT_PAGE}",
+            f"CALL {field(target_addr, 8)}"]
+
+
+def far_branch(page, temp_reg, target_addr, cond="ALWAYS"):
+    """Emit a deterministic cross-page BR via CSR_NEXT_PAGE."""
+    return [f"LDI {temp_reg},{field(page, 2)}",
+            f"CSRW {temp_reg},{CSR_NEXT_PAGE}",
+            f"BR {cond},{field(target_addr, 8)}"]
+
 
 def field(value, width):
     if not 0 <= value < 1 << width:
@@ -32,7 +56,8 @@ def encode(line, labels):
 
     if op in SYSTEM:
         if op == "CALL":
-            return 0x0500 | labels[args[0]]
+            target = labels[args[0]] if args[0] in labels else number(0, 8)
+            return 0x0500 | target
         if op == "RET":
             if args:
                 raise ValueError("RET takes no operand")
@@ -63,7 +88,8 @@ def encode(line, labels):
             raise ValueError("Zero delay")
         return (0x6000 if op == "DELAY" else 0x7000) | ticks
     if op == "BR":
-        return 0x8000 | CONDITIONS.index(args[0]) << 8 | labels[args[1]]
+        target = labels[args[1]] if args[1] in labels else number(1, 8)
+        return 0x8000 | CONDITIONS.index(args[0]) << 8 | target
     if op == "DJNZ":
         return 0x9000 | reg(args[0]) << 8 | labels[args[1]]
     if op in SHIFT:

@@ -16,7 +16,7 @@
 // =============================================================================
 module stream_tx #(
     parameter int DATA_W        = 16,
-    parameter int ADDR_W        = 8,
+    parameter int ADDR_W        = 10,
     parameter int NUM_PINS      = 8,
     parameter int CRC_W         = 32,
     parameter int PROFILE_WORDS = 32
@@ -65,46 +65,49 @@ module stream_tx #(
     logic [7:0] pair_mask;
     logic [7:0] sideband;
     logic [7:0] symbol;
-    logic [16:0] end_address;
+    logic [DATA_W:0] end_address;
     logic invalid;
 
-    assign coding = cfg[(PROF_CODE*DATA_W) +: 16][1:0];
-    assign width = cfg[(PROF_CRC*DATA_W) +: 16][5:0];
-    assign reflected = cfg[(PROF_CRC*DATA_W) +: 16][6];
-    assign append_crc = cfg[(PROF_CHECK*DATA_W) +: 16][0];
+    assign coding = cfg[(PROF_CODE*DATA_W) +: 2];
+    assign width = cfg[(PROF_CRC*DATA_W) +: 6];
+    assign reflected = cfg[(PROF_CRC*DATA_W) + 6];
+    assign append_crc = cfg[PROF_CHECK*DATA_W];
     assign check_word = crc ^ {cfg[(PROF_XOR_HI*DATA_W) +: 16], cfg[(PROF_XOR_LO*DATA_W) +: 16]};
     assign check_pos = reflected ? check_index[4:0] :
                        width[4:0] - 1'b1 - check_index[4:0];
     assign payload = index < cfg[(PROF_SIZE*DATA_W) +: 16];
-    assign bit_pos = cfg[(PROF_ORDER*DATA_W) +: 16][0] ? ~index[3:0] : index[3:0];
+    assign bit_pos = cfg[PROF_ORDER*DATA_W] ? ~index[3:0] : index[3:0];
     assign logical_bit = payload ? ram_data[bit_pos] : check_word[check_pos];
     assign physical_bit = pending ? !last_bit : logical_bit;
     assign next_count = (physical_bit == last_bit) ? count + 1'b1 : 8'd1;
-    assign insert = cfg[(PROF_STUFF*DATA_W) +: 16][7:0] != 0 && next_count == cfg[(PROF_STUFF*DATA_W) +: 16][7:0] &&
-                    (cfg[(PROF_STUFF*DATA_W) +: 16][8] || physical_bit);
+    assign insert = cfg[(PROF_STUFF*DATA_W) +: 8] != 0 && next_count == cfg[(PROF_STUFF*DATA_W) +: 8] &&
+                    (cfg[(PROF_STUFF*DATA_W) + 8] || physical_bit);
     assign last_logical = payload ? (index + 1'b1 == cfg[(PROF_SIZE*DATA_W) +: 16] && !append_crc) :
                           check_index + 1'b1 == width;
-    assign primary = 8'd1 << cfg[(PROF_PINS*DATA_W) +: 16][2:0];
-    assign partner = 8'd1 << (cfg[(PROF_PINS*DATA_W) +: 16][2:0] ^ 3'd1);
-    assign pair_mask = cfg[(PROF_CODE*DATA_W) +: 16][2] ? primary | partner : primary;
-    assign sideband = cfg[(PROF_MASK*DATA_W) +: 16][7:0] & ~pair_mask;
+    assign primary = 8'd1 << cfg[(PROF_PINS*DATA_W) +: 3];
+    assign partner = 8'd1 << (cfg[(PROF_PINS*DATA_W) +: 3] ^ 3'd1);
+    assign pair_mask = cfg[(PROF_CODE*DATA_W) + 2] ? primary | partner : primary;
+    assign sideband = cfg[(PROF_MASK*DATA_W) +: 8] & ~pair_mask;
     assign symbol = level ? primary : (partner & pair_mask);
-    assign end_address = {5'b0, cfg[(PROF_BASE*DATA_W) +: 16][7:0], 4'b0} + {1'b0, cfg[(PROF_SIZE*DATA_W) +: 16]};
-    assign invalid = cfg[(PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(PROF_SIZE*DATA_W) +: 16] == 0 || end_address > 4096 ||
+    assign end_address = {{(DATA_W+1-ADDR_W-4){1'b0}}, cfg[(PROF_BASE*DATA_W) +: ADDR_W], 4'b0} +
+                         {1'b0, cfg[(PROF_SIZE*DATA_W) +: 16]};
+    assign invalid = cfg[(PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(PROF_SIZE*DATA_W) +: 16] == 0 ||
+                     end_address > (DATA_W+1)'(1 << (ADDR_W + 4)) ||
                      (append_crc && (width == 0 || width > 32)) || coding == 3;
     assign busy = state != TX_IDLE;
-    assign ram_address = cfg[(PROF_BASE*DATA_W) +: 16][7:0] + index[11:4];
+    assign ram_address = cfg[(PROF_BASE*DATA_W) +: ADDR_W] +
+                         index[ADDR_W+3:4];
     always_comb begin
         enables = 0;
         data = 0;
         case (state)
             TX_SEND: begin
-                enables = valid_bit ? cfg[(PROF_MASK*DATA_W) +: 16][7:0] : 0;
+                enables = valid_bit ? cfg[(PROF_MASK*DATA_W) +: 8] : 0;
                 data = symbol | sideband;
             end
             TX_TAIL_A, TX_TAIL_B: begin
-                enables = cfg[(PROF_MASK*DATA_W) +: 16][7:0];
-                data = state == TX_TAIL_A ? cfg[(PROF_TAIL_A*DATA_W) +: 16][7:0] : cfg[(PROF_TAIL_B*DATA_W) +: 16][7:0];
+                enables = cfg[(PROF_MASK*DATA_W) +: 8];
+                data = state == TX_TAIL_A ? cfg[(PROF_TAIL_A*DATA_W) +: 8] : cfg[(PROF_TAIL_B*DATA_W) +: 8];
             end
             default: ;
         endcase

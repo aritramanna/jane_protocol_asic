@@ -7,14 +7,17 @@
 //               1. Executes 16-bit instructions with a parameterized register
 //                  file (default 16 x 16-bit) and deterministic 1-cycle GPIO,
 //                  ALU, shift, branch, and CSR operations.
-//               2. Includes a parameterized hardware return stack (default 4
-//                  entries) for 1-cycle CALL/RET subroutine calls with overflow
-//                  and underflow fault detection (FAULT_STACK).
-//               3. Provides cycle-accurate blocking primitives (WAIT, DELAY,
+//               2. Includes a parameterized hardware return stack (default 16
+//                  entries of {code_page, return_pc}) for 1-cycle cross-page
+//                  CALL/RET with overflow/underflow fault capture (FAULT_STACK).
+//               3. Supports 4 x 256-word IMEM paging via code_page/next_page,
+//                  1024-word DMEM addressing, hardware breakpoint (brk_en/page/pc
+//                  with brk_skip on resume/step), and programmable trig_mask.
+//               4. Provides cycle-accurate blocking primitives (WAIT, DELAY,
 //                  AT, JOIN, CELL) guarded by a programmable stall watchdog.
-//               4. Captures first fault cause and fault_pc; stalled opcodes
+//                  Captures first fault cause and fault_pc; stalled opcodes
 //                  re-fetch cleanly and can never retire twice.
-// Clock/Reset : clk, active-low async reset_n; next_pc drives IMEM directly.
+// Clock/Reset : clk, active-low async reset_n; next_imem_addr drives IMEM directly.
 // Notes       : A stalled instruction re-fetches and cannot retire twice.
 // =============================================================================
 module sequencer #(
@@ -22,9 +25,11 @@ module sequencer #(
     parameter int BYTE_W      = 8,
     parameter int INSN_W      = 16,
     parameter int ADDR_W      = 8,
+    parameter int PAGE_W      = 2,
+    parameter int DMEM_ADDR_W = 10,
     parameter int NUM_REGS    = 16,
     parameter int NUM_PINS    = 8,
-    parameter int STACK_DEPTH = 4,
+    parameter int STACK_DEPTH = 16,
     parameter int OP_W        = 4,
     parameter int FN_W        = 3,
     parameter int IMM_W       = 8,
@@ -51,6 +56,14 @@ module sequencer #(
     output logic                        paused,
     output logic                        stepping,
     input  logic [ADDR_W-1:0]           entry_pc,
+    input  logic [PAGE_W-1:0]           cfg_code_page,
+    input  logic                        set_code_page,
+    input  logic [PAGE_W-1:0]           cfg_next_page,
+    input  logic                        set_next_page,
+    input  logic                        brk_en,
+    input  logic [PAGE_W-1:0]           brk_page,
+    input  logic [ADDR_W-1:0]           brk_pc,
+    input  logic [NUM_PINS-1:0]         trig_mask,
     input  logic [NUM_PINS-1:0]         event_mask,
     input  logic [WDOG_W-1:0]           watchdog,
     input  logic                        msb_first,
@@ -73,7 +86,11 @@ module sequencer #(
     input  logic [BYTE_W-1:0]           run_length,
     output logic                        running,
     output logic                        late,
-    output logic [ADDR_W-1:0]           next_pc,
+    output logic [PAGE_W-1:0]           code_page,
+    output logic [PAGE_W-1:0]           next_page,
+    output logic [PAGE_W+ADDR_W-1:0]    next_imem_addr,
+    output logic                        stall_out,
+    output logic                        brk_hit_out,
     output logic [ADDR_W-1:0]           fault_pc,
     output logic [CAUSE_W-1:0]          cause,
     output logic [MSG_W-1:0]            message,
@@ -84,7 +101,7 @@ module sequencer #(
     output logic [NUM_PINS-1:0]         clear_fall,
     output logic                        ram_write,
     output logic                        csr_write,
-    output logic [ADDR_W-1:0]           ram_addr,
+    output logic [DMEM_ADDR_W-1:0]      ram_addr,
     output logic [DATA_W-1:0]           bus_data,
     output logic                        launch,
     output logic                        arm,
@@ -110,9 +127,12 @@ module sequencer #(
     logic [WDOG_W-1:0]      elapsed;
     logic [DELAY_W-1:0]     delay_left;
     logic                   load_pending;
-    // Hardware return stack for deterministic 1-cycle CALL / RET.
-    logic [ADDR_W-1:0]      ret_stack [0:STACK_DEPTH-1];
-    logic [STACK_PTR_W-1:0] sp;
+    // Hardware return stack holds {code_page, return_pc} for 1-cycle CALL/RET.
+    logic [PAGE_W+ADDR_W-1:0] ret_stack [0:STACK_DEPTH-1];
+    logic [STACK_PTR_W-1:0]   sp;
+    logic [PAGE_W+ADDR_W-1:0] pop_entry;
+    logic                     brk_hit;
+    logic                     brk_skip;
     logic [OP_W-1:0]        op;
     logic [FN_W-1:0]        fn;
     logic [REG_IDX_W-1:0]   imm_reg;
@@ -138,6 +158,7 @@ module sequencer #(
     logic                   pin_write;
     logic                   halt;
     logic                   stall, retire;
+    logic [ADDR_W-1:0]      next_pc;
     logic [CAUSE_W-1:0]     fault;
     logic [DATA_W:0]        alu;
 
@@ -161,7 +182,11 @@ module sequencer #(
     assign address_sum = {1'b0, regs[mem_base]} +
                          {{(DATA_W+1-MEM_OFF_W){1'b0}}, mem_off};
     assign tx_bit      = msb_first ? tx[15] : tx[0];
-    assign pending     = |((rising | falling) & event_mask);
+    assign pending     = |((rising | falling) & (event_mask | trig_mask));
+    assign pop_entry   = ret_stack[sp[STACK_IDX_W-1:0] - STACK_IDX_W'(1)];
+    assign brk_hit     = brk_en && ({code_page, pc} == {brk_page, brk_pc}) && !brk_skip;
+    assign brk_hit_out = brk_hit;
+    assign stall_out   = stall;
     assign conditions  = {
         !pending, pending, !parity, parity, late, stream_error, stream_done,
         stuff_due, mismatch, !sample_bit, sample_bit, !carry, carry, !zero, zero, 1'b1
@@ -190,7 +215,7 @@ module sequencer #(
             pin_sample |= samples[i] & pin_sel[i];
     end
 
-    assign ram_addr = address_sum[ADDR_W-1:0];
+    assign ram_addr = address_sum[DMEM_ADDR_W-1:0];
     assign bus_data = regs[mem_reg];
     assign operand_bit = dst_value[0];
     assign cell_request = running && !pause_req && op == OP_BIT && fn == 1 && armed;
@@ -245,7 +270,7 @@ module sequencer #(
             OP_CSR: if (insn[11] && busy) fault = FAULT_CONFLICT;
             OP_MEM: begin
                 stall = !insn[11] && !load_pending;
-                if (stream_busy || |address_sum[16:8]) fault = FAULT_MEM;
+                if (stream_busy || |address_sum[DATA_W:DMEM_ADDR_W]) fault = FAULT_MEM;
             end
             OP_START: if (busy || |insn[8:0]) fault = FAULT_CONFLICT;
             OP_BIT: case (fn)
@@ -263,15 +288,33 @@ module sequencer #(
         // bit. Missing a CELL on any other active boundary is an underrun.
         if (engine_fault && !(op == OP_BIT && fn == 2)) fault = FAULT_CELL;
         if (stall && watchdog != 0 && elapsed >= watchdog - 1'b1) fault = FAULT_WATCHDOG;
-        retire = running && !stall && fault == FAULT_NONE && !stop && !cpu_clear && !pause_req;
+        retire = running && !stall && fault == FAULT_NONE && !stop && !cpu_clear && !pause_req && !brk_hit;
         next_pc = pc;
-        if (go) next_pc = entry_pc;
-        else if (retire) begin
+        next_imem_addr = {code_page, pc};
+        if (go) begin
+            next_pc = entry_pc;
+            next_imem_addr = {set_code_page ? cfg_code_page : code_page, entry_pc};
+        end else if (resume_req) begin
+            next_imem_addr = {code_page, pc};
+        end else if (retire) begin
             next_pc = pc + 1'b1;
-            if (op == OP_SYS && insn[11:8] == 5) next_pc = insn[7:0]; // CALL
-            if (op == OP_SYS && insn[11:8] == 6) next_pc = ret_stack[sp[STACK_IDX_W-1:0] - STACK_IDX_W'(1)]; // RET
-            if (op == OP_BR && conditions[insn[11:8]]) next_pc = insn[7:0];
-            if (op == OP_DJNZ && regs[imm_reg] != 1) next_pc = insn[7:0];
+            next_imem_addr = {code_page, pc + 1'b1};
+            if (op == OP_SYS && insn[11:8] == 5) begin // CALL (cross-page via next_page)
+                next_pc = insn[7:0];
+                next_imem_addr = {next_page, insn[7:0]};
+            end
+            if (op == OP_SYS && insn[11:8] == 6) begin // RET (restores page + pc)
+                next_pc = pop_entry[ADDR_W-1:0];
+                next_imem_addr = pop_entry;
+            end
+            if (op == OP_BR && conditions[insn[11:8]]) begin // BR (cross-page via next_page)
+                next_pc = insn[7:0];
+                next_imem_addr = {next_page, insn[7:0]};
+            end
+            if (op == OP_DJNZ && regs[imm_reg] != 1) begin // DJNZ (same page)
+                next_pc = insn[7:0];
+                next_imem_addr = {code_page, insn[7:0]};
+            end
         end
         clear_rise = 0;
         clear_fall = 0;
@@ -310,7 +353,10 @@ module sequencer #(
             parity <= 0;
             zero <= 0;
             carry <= 0;
-            sp <= 0;
+            sp <= '0;
+            code_page <= '0;
+            next_page <= '0;
+            brk_skip <= 1'b0;
             for (int i = 0; i < STACK_DEPTH; i++) ret_stack[i] <= '0;
             for (int i = 0; i < NUM_REGS; i++) regs[i] <= '0;
         end else if (go || cpu_clear) begin
@@ -318,6 +364,9 @@ module sequencer #(
             paused <= 0;
             stepping <= step_req;
             pc <= entry_pc;
+            code_page <= set_code_page ? cfg_code_page : code_page;
+            next_page <= set_code_page ? cfg_code_page : code_page;
+            brk_skip <= 1'b0;
             cause <= 0;
             fault_pc <= 0;
             message <= 0;
@@ -337,10 +386,12 @@ module sequencer #(
             for (int i = 0; i < STACK_DEPTH; i++) ret_stack[i] <= '0;
             for (int i = 0; i < NUM_REGS; i++) regs[i] <= '0;
         end else if (resume_req) begin
-            // The instruction RAM reloads the suspended PC on this edge.
+            // The instruction RAM reloads the suspended {code_page, pc} on this edge.
+            // brk_skip lets RUN/STEP advance off a breakpoint without re-pausing.
             running <= 1;
             paused <= 0;
             stepping <= step_req;
+            brk_skip <= 1'b1;
         end else if (running && pause_req) begin
             running <= 0;
             paused <= 1;
@@ -358,7 +409,7 @@ module sequencer #(
                 delay_left <= (delay_left == 0 ? insn[11:0] : delay_left) - 1'b1;
             // Do not restore stale GPIO enables when a stream finishes.
             gpio_oe <= gpio_oe & ~owned;
-            if (stop || halt || fault != 0) begin
+            if (stop || fault != FAULT_NONE) begin
                 pc <= pc;
                 running <= 0;
                 paused <= 0;
@@ -366,8 +417,24 @@ module sequencer #(
                 gpio_oe <= 0;
                 cause <= fault;
                 fault_pc <= pc;
+            end else if (brk_hit) begin
+                // Pause before executing the breakpointed instruction.
+                pc <= pc;
+                running <= 0;
+                paused <= 1;
+                stepping <= 0;
+                load_pending <= 0;
+            end else if (halt) begin
+                pc <= pc;
+                running <= 0;
+                paused <= 0;
+                stepping <= 0;
+                gpio_oe <= 0;
+                cause <= FAULT_NONE;
+                fault_pc <= pc;
             end else if (retire) begin
                 // Count completed instructions, never fetches or stall cycles.
+                brk_skip <= 1'b0;
                 if (stepping) begin
                     running <= 0;
                     paused <= 1;
@@ -378,11 +445,17 @@ module sequencer #(
                         if (insn[11:8] == 2) age <= 1;
                         if (insn[11:8] == 4) message <= insn[7:0];
                         if (insn[11:8] == 5) begin
-                            ret_stack[sp[STACK_IDX_W-1:0]] <= pc + 1'b1;
+                            ret_stack[sp[STACK_IDX_W-1:0]] <= {code_page, pc + 1'b1};
                             sp <= sp + 1'b1;
+                            code_page <= next_page;
                         end
-                        if (insn[11:8] == 6) sp <= sp - 1'b1;
+                        if (insn[11:8] == 6) begin
+                            sp <= sp - 1'b1;
+                            code_page <= pop_entry[ADDR_W +: PAGE_W];
+                            next_page <= pop_entry[ADDR_W +: PAGE_W];
+                        end
                     end
+                    OP_BR: if (conditions[insn[11:8]]) code_page <= next_page;
                     OP_LDI: regs[imm_reg] <= {{(DATA_W-IMM_W){1'b0}}, insn[IMM_W-1:0]};
                     OP_ALU, OP_ADDI: begin
                         if (op == OP_ADDI) regs[imm_reg] <= alu[DATA_W-1:0];
@@ -434,7 +507,10 @@ module sequencer #(
                         7: ; // Register write is decoded below.
                         default: ; // CRCBIT is handled by the bit engine.
                     endcase
-                    OP_CSR: if (!insn[11]) regs[mem_reg] <= csr_data;
+                    OP_CSR: begin
+                        if (!insn[11]) regs[mem_reg] <= csr_data;
+                        else if (set_next_page) next_page <= cfg_next_page;
+                    end
                     OP_MEM: if (!insn[11]) regs[mem_reg] <= ram_data;
                     OP_LHI: regs[imm_reg][DATA_W-1:IMM_W] <= insn[IMM_W-1:0];
                     default: ;
@@ -472,6 +548,12 @@ module sequencer #(
             if (fault_clear) begin
                 cause <= 0;
                 fault_pc <= 0;
+            end
+            if (set_code_page) begin
+                code_page <= cfg_code_page;
+                next_page <= cfg_code_page;
+            end else if (set_next_page) begin
+                next_page <= cfg_next_page;
             end
         end
     end

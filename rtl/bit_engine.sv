@@ -62,9 +62,9 @@ module bit_engine #(
     logic [15:0] early_adjust;
     logic resync;
 
-    assign rx_bit = samples[cfg[(PROF_PINS*DATA_W) +: 16][6:4]];
+    assign rx_bit = samples[cfg[(PROF_PINS*DATA_W) + 4 +: 3]];
     assign edge_down = previous && !rx_bit;
-    assign first_start = cell_request && (!cfg[(PROF_TRIGGER*DATA_W) +: 16][0] || edge_down);
+    assign first_start = cell_request && (!cfg[PROF_TRIGGER*DATA_W] || edge_down);
     assign boundary = started && phase >= period - 1'b1;
     assign late_adjust = phase + 1'b1 < cfg[(PROF_CORRECT*DATA_W) +: 16] ? phase + 1'b1 : cfg[(PROF_CORRECT*DATA_W) +: 16];
     assign early_adjust = period - phase - 1'b1 < cfg[(PROF_CORRECT*DATA_W) +: 16] ?
@@ -72,8 +72,8 @@ module bit_engine #(
     assign resync = started && edge_down && driven && !corrected && cfg[(PROF_CORRECT*DATA_W) +: 16] != 0;
 
     assign ready = started && phase + 1'b1 == sample_at;
-    assign stuff_due = cfg[(PROF_STUFF*DATA_W) +: 16][7:0] != 0 && run_length == cfg[(PROF_STUFF*DATA_W) +: 16][7:0];
-    assign enables = started ? cfg[(PROF_MASK*DATA_W) +: 16][7:0] : 0;
+    assign stuff_due = cfg[(PROF_STUFF*DATA_W) +: 8] != 0 && run_length == cfg[(PROF_STUFF*DATA_W) +: 8];
+    assign enables = started ? cfg[(PROF_MASK*DATA_W) +: 8] : 0;
     assign data = driven ? enables : 0;
     assign fault = armed && ((boundary && !cell_request) ||
                    cfg[(PROF_SAMPLE*DATA_W) +: 16] == 0 || cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || cfg[(PROF_CORRECT*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] - cfg[(PROF_SAMPLE*DATA_W) +: 16]);
@@ -109,8 +109,8 @@ module bit_engine #(
             end
             if (crc_init) crc <= {cfg[(PROF_SEED_HI*DATA_W) +: 16], cfg[(PROF_SEED_LO*DATA_W) +: 16]};
             else if (crc_bit)
-                crc <= crc_step(crc, {cfg[(PROF_POLY_HI*DATA_W) +: 16], cfg[(PROF_POLY_LO*DATA_W) +: 16]}, cfg[(PROF_CRC*DATA_W) +: 16][5:0],
-                                cfg[(PROF_CRC*DATA_W) +: 16][6], operand_bit);
+                crc <= crc_step(crc, {cfg[(PROF_POLY_HI*DATA_W) +: 16], cfg[(PROF_POLY_LO*DATA_W) +: 16]}, cfg[(PROF_CRC*DATA_W) +: 6],
+                                cfg[(PROF_CRC*DATA_W) + 6], operand_bit);
             if (clear_run) run_length <= 0;
             if (!running || disarm || arm) begin
                 armed <= arm;

@@ -4,7 +4,7 @@ project:
   discord: ""
   description: "Programmable multi-protocol engine with a small sequencer and debug interface"
   language: "SystemVerilog"
-  clock_hz: 50000000
+  clock_hz: 25000000
   tiles: "8x4"
   top_module: "tt_um_jane_protocol_asic"
   source_files:
@@ -21,7 +21,7 @@ project:
     - "stream_tx.sv"
     - "swd_target.sv"
     - "word_ram.sv"
-    - "RM_IHPSG13_1P_256x16_c2_bm_bist.v"
+    - "RM_IHPSG13_1P_1024x16_c2_bm_bist.v"
 pinout:
   ui[0]: "SPI SCLK"
   ui[1]: "SPI MOSI"
@@ -32,7 +32,7 @@ pinout:
   ui[6]: "GPIO input 6"
   ui[7]: "GPIO input 7"
   uo[0]: "SPI MISO"
-  uo[1]: "message or fault"
+  uo[1]: "message, fault, or trigger IRQ"
   uo[2]: "sequencer running"
   uo[3]: "paused"
   uo[4]: ""

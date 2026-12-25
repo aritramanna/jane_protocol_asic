@@ -8,7 +8,8 @@
 //                  set, covering control, ALU, GPIO, timing, CSR, and memory.
 //               2. Fault cause codes (fault_t) reported in CSR_CAUSE and the
 //                  SWD fault register (illegal, conflict, mem, cell, wdog, stack).
-//               3. Profile CSR word offsets (PROF_*) matching vectors.py.
+//               3. Extension CSR addresses (CSR 24-31: paging, breakpoint,
+//                  trigger mask, trace buffer) and profile offsets (PROF_*).
 //               4. FSM state enums for stream_tx, stream_rx, and swd_target.
 //               5. Pure combinational helpers: profile_mask, crc_step, dp_read.
 // Notes       : Keep architectural sizing parameters out of this package so
@@ -45,6 +46,18 @@ package asic_pkg;
         FAULT_WATCHDOG = 8'd5,
         FAULT_STACK    = 8'd6
     } fault_t;
+
+    // System/debug extension CSR addresses (0x18-0x1F, free gap before profiles).
+    /* verilator lint_off UNUSEDPARAM */
+    localparam int CSR_PAGE       = 24;
+    localparam int CSR_NEXT_PAGE  = 25;
+    localparam int CSR_BRK_CTRL   = 26;
+    localparam int CSR_TRIG_MASK  = 27;
+    localparam int CSR_TRACE_CTRL = 28;
+    localparam int CSR_TRACE_PTR  = 29;
+    localparam int CSR_TRACE_ADDR = 30;
+    localparam int CSR_TRACE_DATA = 31;
+    /* verilator lint_on UNUSEDPARAM */
 
     // Profile CSR word offsets (matches firmware/vectors.py:profile()).
     /* verilator lint_off UNUSEDPARAM */
@@ -118,7 +131,8 @@ package asic_pkg;
     // stays word-addressable without paying for unimplemented fields.
     function automatic logic [15:0] profile_mask(input logic [4:0] offset);
         case (offset)
-            0, 8, 26, 28: profile_mask = 16'h00ff;
+            0, 26, 28: profile_mask = 16'h00ff;
+            8: profile_mask = 16'h03ff; // 10-bit DMEM base (0..1023)
             1: profile_mask = 16'h0777;
             2: profile_mask = 16'h0007;
             3, 19, 25: profile_mask = 16'h0001;

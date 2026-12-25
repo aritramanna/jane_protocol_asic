@@ -36,6 +36,7 @@ module host_port #(
     localparam logic [COUNT_W-1:0] DATA_BITS  = COUNT_W'(DATA_W);
     localparam logic [COUNT_W-1:0] FRAME_BITS = COUNT_W'(2 * DATA_W);
     localparam logic [COUNT_W-1:0] COUNT_SAT  = COUNT_W'(2 * DATA_W + 1);
+    localparam logic [HOST_PINS_W-1:0] HOST_IDLE = {1'b1, {(HOST_PINS_W-1){1'b0}}};
     logic [HOST_PINS_W-1:0] meta, synced;
     logic old_clock, old_select_n;
     logic [COUNT_W-1:0] count;
@@ -56,8 +57,8 @@ module host_port #(
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            meta <= 3'b100;
-            synced <= 3'b100;
+            meta <= HOST_IDLE;
+            synced <= HOST_IDLE;
             old_clock <= 0;
             old_select_n <= 1;
             count <= '0;

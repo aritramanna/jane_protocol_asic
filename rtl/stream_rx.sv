@@ -16,7 +16,7 @@
 // =============================================================================
 module stream_rx #(
     parameter int DATA_W        = 16,
-    parameter int ADDR_W        = 8,
+    parameter int ADDR_W        = 10,
     parameter int NUM_PINS      = 8,
     parameter int CRC_W         = 32,
     parameter int PROFILE_WORDS = 32
@@ -65,14 +65,14 @@ module stream_rx #(
     logic [3:0] position;
     logic [5:0] width;
     logic [31:0] next_crc;
-    logic [16:0] end_address;
+    logic [DATA_W:0] end_address;
     logic invalid;
     logic [15:0] assembled;
 
-    assign coding = cfg[(PROF_CODE*DATA_W) +: 16][1:0];
-    assign line = samples[cfg[(PROF_PINS*DATA_W) +: 16][6:4]];
-    assign partner = samples[cfg[(PROF_PINS*DATA_W) +: 16][6:4] ^ 3'd1];
-    assign valid_in = samples[cfg[(PROF_PINS*DATA_W) +: 16][10:8]];
+    assign coding = cfg[(PROF_CODE*DATA_W) +: 2];
+    assign line = samples[cfg[(PROF_PINS*DATA_W) + 4 +: 3]];
+    assign partner = samples[cfg[(PROF_PINS*DATA_W) + 4 +: 3] ^ 3'd1];
+    assign valid_in = samples[cfg[(PROF_PINS*DATA_W) + 8 +: 3]];
     assign trigger = cfg[(PROF_TRIGGER*DATA_W) +: 16] == 0 || (cfg[(PROF_TRIGGER*DATA_W) +: 16] == 1 && previous && !line) ||
                      (cfg[(PROF_TRIGGER*DATA_W) +: 16] == 2 && valid_in);
     assign midpoint = cfg[(PROF_PERIOD*DATA_W) +: 16] >> 1;
@@ -81,13 +81,15 @@ module stream_rx #(
     assign decoded = coding == 1 ? line == prior_level : line;
     assign next_count = decoded == last_bit ? count + 1'b1 : 8'd1;
     assign next_history = {decoded, history};
-    assign position = cfg[(PROF_ORDER*DATA_W) +: 16][0] ? ~index[3:0] : index[3:0];
-    assign width = cfg[(PROF_CRC*DATA_W) +: 16][5:0];
-    assign next_crc = crc_step(crc, {cfg[(PROF_POLY_HI*DATA_W) +: 16], cfg[(PROF_POLY_LO*DATA_W) +: 16]}, width, cfg[(PROF_CRC*DATA_W) +: 16][6], decoded);
-    assign end_address = {5'b0, cfg[(PROF_BASE*DATA_W) +: 16][7:0], 4'b0} + {1'b0, cfg[(PROF_SIZE*DATA_W) +: 16]};
-    assign invalid = cfg[(PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(PROF_SIZE*DATA_W) +: 16] == 0 || end_address > 4096 ||
+    assign position = cfg[PROF_ORDER*DATA_W] ? ~index[3:0] : index[3:0];
+    assign width = cfg[(PROF_CRC*DATA_W) +: 6];
+    assign next_crc = crc_step(crc, {cfg[(PROF_POLY_HI*DATA_W) +: 16], cfg[(PROF_POLY_LO*DATA_W) +: 16]}, width, cfg[(PROF_CRC*DATA_W) + 6], decoded);
+    assign end_address = {{(DATA_W+1-ADDR_W-4){1'b0}}, cfg[(PROF_BASE*DATA_W) +: ADDR_W], 4'b0} +
+                         {1'b0, cfg[(PROF_SIZE*DATA_W) +: 16]};
+    assign invalid = cfg[(PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(PROF_SIZE*DATA_W) +: 16] == 0 ||
+                     end_address > (DATA_W+1)'(1 << (ADDR_W + 4)) ||
                      cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || coding == 3 || cfg[(PROF_PREFIX*DATA_W) +: 16] > 16 ||
-                     (cfg[(PROF_CHECK*DATA_W) +: 16][0] && (width == 0 || width > 32));
+                     (cfg[PROF_CHECK*DATA_W] && (width == 0 || width > 32));
     assign busy = state != RX_IDLE;
     assign length = (index + 7) >> 3;
 
@@ -146,6 +148,8 @@ module stream_rx #(
                     error <= 0;
                     since_eop <= '1;
                     index <= 0;
+                    first_word <= 0;
+                    second_word <= 0;
                 end
             end else if (start) begin
                 state <= RX_ARM_RX;
@@ -188,7 +192,7 @@ module stream_rx #(
                     period <= cfg[(PROF_PERIOD*DATA_W) +: 16];
                     elapsed_cells <= elapsed_cells + 1'b1;
                     if (index == cfg[(PROF_SIZE*DATA_W) +: 16] && !pending) begin
-                        if (cfg[(PROF_TAIL*DATA_W) +: 16][0]) state <= RX_END_ZERO;
+                        if (cfg[PROF_TAIL*DATA_W]) state <= RX_END_ZERO;
                         else begin
                             state <= RX_IDLE;
                             done <= 1;
@@ -203,13 +207,13 @@ module stream_rx #(
                 if (phase == quarter) first_half <= line;
                 if (sample_now) begin
                     if ((coding == 2 && first_half == line) ||
-                        (cfg[(PROF_CODE*DATA_W) +: 16][2] && line == partner))
+                        (cfg[(PROF_CODE*DATA_W) + 2] && line == partner))
                         error <= 1;
                     prior_level <= line;
                     last_bit <= decoded;
                     count <= next_count;
-                    pending <= cfg[(PROF_STUFF*DATA_W) +: 16][7:0] != 0 && next_count == cfg[(PROF_STUFF*DATA_W) +: 16][7:0] &&
-                               (cfg[(PROF_STUFF*DATA_W) +: 16][8] || decoded);
+                    pending <= cfg[(PROF_STUFF*DATA_W) +: 8] != 0 && next_count == cfg[(PROF_STUFF*DATA_W) +: 8] &&
+                               (cfg[(PROF_STUFF*DATA_W) + 8] || decoded);
                     if (pending) begin
                         if (decoded == last_bit) error <= 1;
                     end else if (!locked) begin
@@ -226,11 +230,12 @@ module stream_rx #(
                         else if (index < 32) second_word <= assembled;
                         if (&index[3:0] || index + 1'b1 == cfg[(PROF_SIZE*DATA_W) +: 16]) begin
                             ram_word <= assembled;
-                            ram_address <= cfg[(PROF_BASE*DATA_W) +: 16][7:0] + index[11:4];
+                            ram_address <= cfg[(PROF_BASE*DATA_W) +: ADDR_W] +
+                                           index[ADDR_W+3:4];
                             ram_write <= 1;
                             shift_word <= 0;
                         end
-                        if (cfg[(PROF_CHECK*DATA_W) +: 16][0] && index >= cfg[(PROF_SKIP*DATA_W) +: 16]) begin
+                        if (cfg[PROF_CHECK*DATA_W] && index >= cfg[(PROF_SKIP*DATA_W) +: 16]) begin
                             crc <= next_crc;
                             if (index + 1'b1 == cfg[(PROF_SIZE*DATA_W) +: 16] && next_crc != {cfg[(PROF_RESIDUE_HI*DATA_W) +: 16], cfg[(PROF_RESIDUE_LO*DATA_W) +: 16]})
                                 error <= 1;

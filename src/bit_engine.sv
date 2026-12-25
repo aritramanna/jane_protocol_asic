@@ -1,34 +1,82 @@
-// CELL holds a physical bit until the next boundary. The sequencer gets
-// the remaining clocks after SAMPLE to prepare the next bit (or DISARM).
-module bit_engine (
-    input logic clk, reset_n, running, go, freeze, clear,
+// =============================================================================
+// File        : bit_engine.sv
+// Author      : Aritra Manna
+// Date        : 2026-12-26
+// Module      : bit_engine
+// Description : Deterministic per-bit timing engine for software-driven
+//               protocols (e.g., Classical CAN, 1-Wire):
+//               1. Holds each physical bit driven by CELL until the configured
+//                  period boundary, giving software the window after SAMPLE to
+//                  prepare the next bit or cleanly DISARM.
+//               2. Performs bounded SJW resynchronization on recessive-to-
+//                  dominant edges (at most once per bit period).
+//               3. Tracks consecutive identical sampled bits (run_length) and
+//                  flags stuff_due when the configured stuff limit is reached.
+//               4. Updates running CRC via shared crc_step() helper function.
+// Clock/Reset : clk, active-low async reset_n; synchronous clear/freeze.
+// =============================================================================
+module bit_engine #(
+    parameter int DATA_W        = 16,
+    parameter int BYTE_W        = 8,
+    parameter int NUM_PINS      = 8,
+    parameter int CRC_W         = 32,
+    parameter int PROFILE_WORDS = 32
+) (
+    input  logic                            clk,
+    input  logic                            reset_n,
+    input  logic                            running,
+    input  logic                            go,
+    input  logic                            freeze,
+    input  logic                            clear,
     /* verilator lint_off UNUSEDSIGNAL */
-    input asic_pkg::profile_t cfg,
+    input  logic [PROFILE_WORDS*DATA_W-1:0] cfg,
     /* verilator lint_on UNUSEDSIGNAL */
-    input logic [7:0] samples,
-    input logic arm, disarm, cell_request, operand_bit, crc_init, crc_bit, clear_run,
-    output logic armed, ready, sample_bit, mismatch, stuff_due, fault,
-    output logic [7:0] data, enables, run_length,
-    output logic [15:0] phase,
-    output logic [31:0] crc
+    input  logic [NUM_PINS-1:0]             samples,
+    input  logic                            arm,
+    input  logic                            disarm,
+    input  logic                            cell_request,
+    input  logic                            operand_bit,
+    input  logic                            crc_init,
+    input  logic                            crc_bit,
+    input  logic                            clear_run,
+    output logic                            armed,
+    output logic                            ready,
+    output logic                            sample_bit,
+    output logic                            mismatch,
+    output logic                            stuff_due,
+    output logic                            fault,
+    output logic [NUM_PINS-1:0]             data,
+    output logic [NUM_PINS-1:0]             enables,
+    output logic [BYTE_W-1:0]               run_length,
+    output logic [DATA_W-1:0]               phase,
+    output logic [CRC_W-1:0]                crc
 );
+    import asic_pkg::*;
     logic started, previous, driven, corrected;
-    logic [15:0] period, sample_at;
-    wire rx_bit = samples[cfg[(1*16) +: 16][6:4]];
-    wire edge_down = previous && !rx_bit;
-    wire first_start = cell_request && (!cfg[(24*16) +: 16][0] || edge_down);
-    wire boundary = started && phase >= period - 1'b1;
-    wire [15:0] late_adjust = phase + 1'b1 < cfg[(6*16) +: 16] ? phase + 1'b1 : cfg[(6*16) +: 16];
-    wire [15:0] early_adjust = period - phase - 1'b1 < cfg[(6*16) +: 16] ?
-                              period - phase - 1'b1 : cfg[(6*16) +: 16];
-    wire resync = started && edge_down && driven && !corrected && cfg[(6*16) +: 16] != 0;
+    logic [DATA_W-1:0] period, sample_at;
+    logic rx_bit;
+    logic edge_down;
+    logic first_start;
+    logic boundary;
+    logic [15:0] late_adjust;
+    logic [15:0] early_adjust;
+    logic resync;
+
+    assign rx_bit = samples[cfg[(PROF_PINS*DATA_W) + 4 +: 3]];
+    assign edge_down = previous && !rx_bit;
+    assign first_start = cell_request && (!cfg[PROF_TRIGGER*DATA_W] || edge_down);
+    assign boundary = started && phase >= period - 1'b1;
+    assign late_adjust = phase + 1'b1 < cfg[(PROF_CORRECT*DATA_W) +: 16] ? phase + 1'b1 : cfg[(PROF_CORRECT*DATA_W) +: 16];
+    assign early_adjust = period - phase - 1'b1 < cfg[(PROF_CORRECT*DATA_W) +: 16] ?
+                          period - phase - 1'b1 : cfg[(PROF_CORRECT*DATA_W) +: 16];
+    assign resync = started && edge_down && driven && !corrected && cfg[(PROF_CORRECT*DATA_W) +: 16] != 0;
 
     assign ready = started && phase + 1'b1 == sample_at;
-    assign stuff_due = cfg[(11*16) +: 16][7:0] != 0 && run_length == cfg[(11*16) +: 16][7:0];
-    assign enables = started ? cfg[(0*16) +: 16][7:0] : 0;
+    assign stuff_due = cfg[(PROF_STUFF*DATA_W) +: 8] != 0 && run_length == cfg[(PROF_STUFF*DATA_W) +: 8];
+    assign enables = started ? cfg[(PROF_MASK*DATA_W) +: 8] : 0;
     assign data = driven ? enables : 0;
     assign fault = armed && ((boundary && !cell_request) ||
-                   cfg[(5*16) +: 16] == 0 || cfg[(5*16) +: 16] >= cfg[(4*16) +: 16] || cfg[(6*16) +: 16] >= cfg[(4*16) +: 16] - cfg[(5*16) +: 16]);
+                   cfg[(PROF_SAMPLE*DATA_W) +: 16] == 0 || cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || cfg[(PROF_CORRECT*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] - cfg[(PROF_SAMPLE*DATA_W) +: 16]);
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
@@ -59,10 +107,10 @@ module bit_engine (
                 mismatch <= 0;
                 sample_bit <= 0;
             end
-            if (crc_init) crc <= {cfg[(16*16) +: 16], cfg[(15*16) +: 16]};
+            if (crc_init) crc <= {cfg[(PROF_SEED_HI*DATA_W) +: 16], cfg[(PROF_SEED_LO*DATA_W) +: 16]};
             else if (crc_bit)
-                crc <= asic_pkg::crc_step(crc, {cfg[(14*16) +: 16], cfg[(13*16) +: 16]}, cfg[(12*16) +: 16][5:0],
-                                cfg[(12*16) +: 16][6], operand_bit);
+                crc <= crc_step(crc, {cfg[(PROF_POLY_HI*DATA_W) +: 16], cfg[(PROF_POLY_LO*DATA_W) +: 16]}, cfg[(PROF_CRC*DATA_W) +: 6],
+                                cfg[(PROF_CRC*DATA_W) + 6], operand_bit);
             if (clear_run) run_length <= 0;
             if (!running || disarm || arm) begin
                 armed <= arm;
@@ -73,8 +121,8 @@ module bit_engine (
                     phase <= 0;
                     started <= 1;
                     driven <= operand_bit;
-                    period <= cfg[(4*16) +: 16];
-                    sample_at <= cfg[(5*16) +: 16];
+                    period <= cfg[(PROF_PERIOD*DATA_W) +: 16];
+                    sample_at <= cfg[(PROF_SAMPLE*DATA_W) +: 16];
                     corrected <= 0;
                 end else if (started) begin
                     phase <= phase + 1'b1;

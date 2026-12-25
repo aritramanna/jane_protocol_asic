@@ -40,7 +40,7 @@ def control(s):
     s.status()
 
     for name, code, config, cause in [
-        ("packet_overflow", ["LDI R0,255", "ST R1,R0,1"], {}, 3),
+        ("packet_overflow", ["LDI R0,255", "LHI R0,3", "ST R1,R0,1"], {}, 3),
         ("ram_busy", ["START TX,0", "LD R1,R0,0"], tx, 3),
         ("gpio_busy", ["START TX,0", "LOW P0"], tx, 2),
         ("double_start", ["START TX,0", "START RX,0"], tx, 2),
@@ -56,7 +56,7 @@ def control(s):
         s.idle(event=True)
         s.status(cause=cause)
 
-    for name, config in [("overflow", profile(period=6, size=17, base=255)),
+    for name, config in [("overflow", profile(period=6, size=17, base=1023)),
                          ("period", profile(period=2, size=8)),
                          ("empty", profile(period=6))]:
         s.start("stream_bad_" + name, ["START TX,0", "JOIN", "HALT"], config)
@@ -181,17 +181,18 @@ def control(s):
     s.idle()
     s.status()
 
-    # Stack fault cases: overflow (depth 5), underflow (RET on empty stack),
+    # Stack fault cases: overflow (depth 17 on 16-deep stack), underflow (RET on empty stack),
     # and reset clearing the return stack pointer.
+    overflow_prog = []
+    for k in range(17):
+        overflow_prog += [f"CALL f{k+1}", f"f{k+1}:"]
+    overflow_prog.append("HALT")
     for name, code, cause in [
-        ("call_overflow", [
-            "CALL a", "a:", "CALL b", "b:", "CALL c", "c:",
-            "CALL d", "d:", "CALL e", "e:", "HALT",
-        ], 6),
+        ("call_overflow", overflow_prog, 6),
         ("ret_underflow", ["RET", "HALT"], 6),
     ]:
         s.start(name, code)
-        s.pins(20, mask=0)
+        s.pins(25, mask=0)
         s.idle(event=True)
         s.status(cause=cause)
 
@@ -382,4 +383,377 @@ def control(s):
     s.idle(event=True)
     s.status()
     s.read(2, 11, 0x34)
+
+    # 6) Full 16-deep nested CALL/RET filling every entry of STACK_DEPTH=16.
+    nested_16 = []
+    for k in range(1, 17):
+        nested_16 += [f"CALL n{k}", "SIGNAL 0xAA", "HALT" if k == 1 else "RET", f"n{k}:"]
+    nested_16 += ["HIGH P0", "RET"]
+    # Wait: clean flat chain with exact return counter via R0
+    nested_16 = ["LDI R0,0", "CALL n1", "SIGNAL 0x55", "HALT"]
+    for k in range(1, 17):
+        nested_16 += [f"n{k}:", "ADDI R0,1"]
+        if k < 16:
+            nested_16.append(f"CALL n{k+1}")
+        else:
+            nested_16.append("HIGH P0")
+        nested_16.append("RET")
+    s.start("call_ret_nested_16", nested_16)
+    s.pins(60, drive=0, mask=0)
+    s.idle(event=True)
+    s.status()
+    s.read(2, 11, 0x55)
+
+    # 7) Programmable pin-change trigger mask (CSR 27): P2 rising edge wakes BR EVENT
+    #    and asserts IRQ (uo_out[1]).
+    s.start("trig_mask_irq", [
+        "LDI R0,4",         # bit 2 = P2
+        "CSRW R0,27",       # CSR_TRIG_MASK = 0x04
+        "CLR 0xff",         # clear stale edges
+        "wait_ev:",
+        "BR EVENT,got_ev",
+        "BR ALWAYS,wait_ev",
+        "got_ev:",
+        "SIGNAL 0x99",
+        "HALT",
+    ])
+    s.pins(6, drive=0, mask=0)
+    s.pins(2, drive=4, mask=0)  # rising edge on P2
+    s.pins(12, drive=4, mask=0)
+    s.idle(event=True)
+    s.status()
+    s.read(2, 11, 0x99)
+
+    # 8) Dedicated 1024x16 trace buffer (CSR 28..31): record pin edges and read back.
+    s.start("trace_buffer_edges", [
+        "NOP",              # let initial pad levels settle through 2-FF sync
+        "NOP",
+        "NOP",
+        "LDI R0,0x11",      # bit4=clear, bit0=enable, mode=00 (pin edges)
+        "CSRW R0,28",       # CSR_TRACE_CTRL
+        "HIGH P0",          # edge 1: samples=0x01
+        "NOP",
+        "NOP",
+        "NOP",
+        "HIGH P1",          # edge 2: samples=0x03
+        "NOP",
+        "NOP",
+        "NOP",
+        "LOW P0",           # edge 3: samples=0x02
+        "NOP",
+        "NOP",
+        "NOP",
+        "HALT",
+    ])
+    s.pins(25, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x00)    # disable trace for clean readback
+    s.read(2, 29, 3)        # 3 pin-edge samples captured (trace_ptr == 3)
+    s.write(2, 30, 0)       # trace_read_addr = 0
+    s.read(2, 31, 0x01, 0x00ff)  # low byte = samples (P0=1)
+    s.write(2, 30, 1)
+    s.read(2, 31, 0x03, 0x00ff)  # low byte = samples (P1|P0=3)
+    s.write(2, 30, 2)
+    s.read(2, 31, 0x02, 0x00ff)  # low byte = samples (P1=2)
+
+    # 9) Trace buffer stop-on-full (wrap=0) and ring wrap (wrap=1) across 1024 entries.
+    s.start("trace_full_and_wrap", [
+        "LDI R0,0x19",      # bit4=clear, mode=10 (every cycle), wrap=0, en=1
+        "CSRW R0,28",       # CSR_TRACE_CTRL
+        "DELAY 1030",       # >1024 cycles -> fills buffer and freezes at 1023
+        "HALT",
+    ])
+    s.pins(1040, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x00)
+    s.read(2, 29, 0x83ff)        # trace_full=1, trace_ptr=1023
+    s.write(2, 30, 0)
+    s.read(2, 31, 0x0200, 0xff00)  # entry 0 preserved (pc=2, DELAY 1030)
+
+    # Same program with wrap=1 (0x1B): wraps past 1023 cleanly.
+    s.start("trace_wrap_mode", [
+        "LDI R0,0x1b",      # bit4=clear, mode=10 (every cycle), wrap=1, en=1
+        "CSRW R0,28",
+        "DELAY 1030",       # 1030 writes -> wraps once (1030 - 1024 = 6)
+        "HALT",
+    ])
+    s.pins(1040, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x00)
+    s.read(2, 29, 0x8006, 0x8000)  # trace_full=1 after wrapping
+
+    # 10) Trace buffer stall-only mode (mode=01): records only stalled cycles.
+    s.start("trace_stall_mode", [
+        "LDI R0,0x15",      # bit4=clear, mode=01 (stalls), wrap=0, en=1
+        "CSRW R0,28",
+        "NOP",              # pc=2 (no stall)
+        "DELAY 5",          # pc=3 (4 stalled cycles + 1 retire)
+        "NOP",              # pc=4 (no stall)
+        "HALT",             # pc=5
+    ])
+    s.pins(15, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x00)
+    s.read(2, 29, 4)               # exactly 4 stalled cycles logged
+    s.write(2, 30, 0)
+    s.read(2, 31, 0x0300, 0xff00)  # pc=3 (DELAY 5)
+
+    # 11) stream_tx DMA from high DMEM address (PROF_BASE=600, above old 255 limit).
+    tx_hi = profile(mask=1, pins=0, code=0, period=6, size=8, base=600)
+    s.start("stream_tx_high_dmem_base", [
+        "LDI R0,88",        # 600 = 0x0258 = (2 << 8) + 88
+        "LHI R0,2",
+        "LDI R1,0xA5",
+        "ST R1,R0,0",       # DMEM[600] = 0x00A5
+        "START TX,0",
+        "JOIN",
+        "HALT",
+    ], tx_hi)
+    s.pins(7, drive=0, mask=0)  # 4 setup + 3 PRIME cycles
+    # 8 LSB-first bits of 0xA5 (1,0,1,0,0,1,0,1), 6 clks each
+    for b in range(8):
+        s.pins(6, 1, (0xA5 >> b) & 1, drive=0)
+    s.pins(2, drive=0, mask=0)  # trailing JOIN/HALT cycles
+    s.idle()
+    s.status(stream=True)
+
+    # 12) stream_tx > 256 words (4,112 bits = 257 words) verifying index[ADDR_W+3:4]
+    #     reads DMEM[256] instead of wrapping back to DMEM[0].
+    tx_long = profile(mask=1, pins=0, code=0, period=4, size=4112, base=0)
+    s.start("stream_tx_over_256_words", [
+        "LDI R0,0",
+        "LDI R1,0x34",
+        "LHI R1,0x12",
+        "ST R1,R0,0",       # DMEM[0]   = 0x1234 (wrap sentinel)
+        "LDI R0,0",
+        "LHI R0,1",         # R0 = 256
+        "LDI R1,0x5A",
+        "LHI R1,0xA5",
+        "ST R1,R0,0",       # DMEM[256] = 0xA55A (checked at bits 4096..4111)
+        "START TX,0",
+        "JOIN",
+        "HALT",
+    ], tx_long)
+    s.pins(12, drive=0, mask=0)         # 9 setup + START + 2 PRIME cycles
+    s.pins(4096 * 4, drive=0, mask=0)   # skip words 0..255
+    for b in range(16):
+        s.pins(4, 1, (0xA55A >> b) & 1, drive=0)
+    s.pins(2, drive=0, mask=0)          # trailing JOIN/HALT cycles
+    s.idle()
+    s.status(stream=True)
+
+    # 13) stream_rx > 256 words (4,112 bits = 257 words) verifying index[ADDR_W+3:4]
+    #     writes word 256 into DMEM[256] without overwriting DMEM[0].
+    rx_long = profile(mask=0, pins=0, code=0, period=4, sample=2, trigger=0,
+                      size=4112, base=0)
+    s.start("stream_rx_over_256_words", [
+        "LDI R0,0",
+        "LDI R1,0x34",
+        "LHI R1,0x12",
+        "ST R1,R0,0",       # DMEM[0]   = 0x1234 (must survive intact)
+        "LDI R0,0",
+        "LHI R0,1",         # R0 = 256
+        "LDI R1,0xFF",
+        "LHI R1,0xFF",
+        "ST R1,R0,0",       # DMEM[256] = 0xFFFF (must become 0xA55A)
+        "START RX,0",
+        "JOIN",
+        "HALT",
+    ], rx_long)
+    # 9 setup + START + RX_ARM_RX (11 clks), then bit 0 starts at phase=1 (3 clks),
+    # bits 1..4095 take 4 clks each; pin_bank adds 2 sync clks so shift drive 2 clks early.
+    s.pins(9 + 3 + 4095 * 4, drive=0, mask=0)
+    for b in range(16):
+        s.pins(4, drive=(0xA55A >> b) & 1, mask=0)
+    s.pins(8, drive=0, mask=0)
+    s.idle()
+    s.status(stream=True)
+    s.write(2, 24, 0)       # data_page = 0
+    s.read(1, 0, 0x0000)    # DMEM[0] received zeros (no wrap overwrite of 0xA55A)
+    s.write(2, 24, 4)       # data_page = 1 (DMEM[256..511])
+    s.read(1, 0, 0xA55A)    # DMEM[256] captured exact tail word 0xA55A
+    s.write(2, 24, 0)       # restore data_page = 0
+
+    # 14) Trace buffer combined mode=11 (edges | stalls): captures both a pure
+    #     pin edge cycle (during NOPs) and pure stalled DELAY cycles.
+    s.start("trace_edges_or_stalls_mode", [
+        "NOP",
+        "NOP",
+        "NOP",
+        "LDI R0,0x1d",      # bit4=clear, mode=11 (edges|stalls), wrap=0, en=1
+        "CSRW R0,28",
+        "HIGH P0",          # 1 pin edge logged while 2-FF sync settles
+        "NOP",
+        "NOP",
+        "NOP",
+        "DELAY 4",          # 3 stalled cycles logged (retire cycle not stalled)
+        "HALT",
+    ])
+    s.pins(20, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x00)
+    s.read(2, 29, 4)        # 1 edge + 3 stalled cycles = 4 entries
+    s.write(2, 30, 0)
+    s.read(2, 31, 0x01, 0x00ff)  # entry 0 captured P0=1 edge
+    s.write(2, 30, 1)
+    s.read(2, 31, 0x0901)        # entry 1 captured DELAY 4 stall (pc=9, P0=1)
+
+    # 15) Exact top-of-DMEM boundary (base=1023, size=16 -> end_address == 16384).
+    tx_top = profile(mask=1, pins=0, code=0, period=4, size=16, base=1023)
+    s.start("stream_tx_top_dmem_word", [
+        "LDI R0,0xFF",      # 1023 = 0x03FF
+        "LHI R0,0x03",
+        "LDI R1,0x5A",
+        "LHI R1,0xA5",
+        "ST R1,R0,0",       # DMEM[1023] = 0xA55A
+        "START TX,0",
+        "JOIN",
+        "HALT",
+    ], tx_top)
+    s.pins(8, drive=0, mask=0)  # 5 setup + START + 2 PRIME cycles
+    for b in range(16):
+        s.pins(4, 1, (0xA55A >> b) & 1, drive=0)
+    s.pins(2, drive=0, mask=0)
+    s.idle()
+    s.status(stream=True)
+
+    # 16) Directed coverage closure: SUB/AND/OR/NOT across R4-R9/R11-R14,
+    #     BIT RUNCLR/TAG, BR C/SAMPLE/!SAMPLE/DONE/LATE/PARITY/EVENT/!EVENT
+    #     (both taken and not-taken), and DMEM page 3 interior (word 900).
+    cov_cfg = profile(mask=1, pins=0x10, code=0, period=20, sample=10, stuff=3) | {8: 2}
+    s.start("isa_full_alu_br_bit_coverage", [
+        # ALU SUB, AND, OR, NOT + hit all remaining ALU/SHIFT dst regs (R4..R9, R11..R14)
+        "LDI R4,0x0F",
+        "LDI R5,0x03",
+        "SUB R4,R5",        # R4 = 0x0C, C=1
+        "BR C,ok_c",        # C taken
+        "HALT",
+        "ok_c:",
+        "LDI R6,0xAA",
+        "LDI R7,0x0F",
+        "AND R6,R7",        # R6 = 0x0A
+        "LDI R8,0xF0",
+        "LDI R9,0x05",
+        "OR R8,R9",         # R8 = 0xF5
+        "LDI R11,0x00",
+        "LDI R12,0x55",
+        "NOT R11,R12",      # R11 = 0xFFAA
+        "LDI R13,0x01",
+        "LDI R14,0x01",
+        "ADD R13,R14",      # R13 = 2, C=0
+        "BR C,bad_c",       # C not taken
+        "MOV R5,R4",        # dst = R5
+        "MOV R7,R6",        # dst = R7
+        "MOV R9,R8",        # dst = R9
+        "MOV R12,R11",      # dst = R12
+        "MOV R14,R13",      # dst = R14
+        # BR !EVENT (taken) and BR EVENT (not taken) with no edges
+        "CLR 0xFF",
+        "BR EVENT,bad_c",
+        "BR !EVENT,ok_ev",
+        "bad_c:",
+        "HALT",
+        "ok_ev:",
+        # BR !EVENT (not taken) when an edge is pending (WAIT/drive on P1)
+        "WAIT HI,P1",
+        "BR !EVENT,bad_ev2",
+        # BR PARITY (not taken, then taken)
+        "PARCLR",
+        "BR PARITY,bad_ev2",
+        "LDI R0,1",
+        "TXLOAD R0",
+        "OUT P0",           # parity -> 1
+        "BR PARITY,ok_par",
+        "bad_ev2:",
+        "HALT",
+        "ok_par:",
+        # BR LATE (not taken, then forced taken via AT 1)
+        "BR LATE,bad_late",
+        "AT 1",             # age >> 1 -> sets late=1
+        "BR LATE,ok_late",
+        "bad_late:",
+        "HALT",
+        "ok_late:",
+        # BR DONE (not taken when stream_done=0)
+        "BR DONE,bad_done",
+        # BIT RUNCLR & TAG + BR SAMPLE / !SAMPLE (not taken & taken on 0, then 1)
+        "ARM 0",
+        "LDI R0,0",
+        "CELL R0",          # samples P1=0
+        "TAG R14",          # R14 = run_length
+        "RUNCLR",           # clear run_length
+        "BR SAMPLE,bad_done",    # SAMPLE=0 -> not taken
+        "BR !SAMPLE,ok_ns",      # !SAMPLE -> taken
+        "bad_done:",
+        "DISARM",
+        "HALT",
+        "ok_ns:",
+        "LDI R0,1",
+        "CELL R0",          # samples P1=1 (external drive=2)
+        "BR !SAMPLE,bad_s2",     # !SAMPLE -> not taken
+        "BR SAMPLE,ok_s2",       # SAMPLE=1 -> taken
+        "bad_s2:",
+        "DISARM",
+        "HALT",
+        "ok_s2:",
+        "DISARM",
+        # DMEM page 3 interior (word 900 = 0x0384)
+        "LDI R0,0x84",
+        "LHI R0,0x03",
+        "LDI R1,0x5A",
+        "LHI R1,0xC3",
+        "ST R1,R0,0",
+        "LD R12,R0,0",      # R12 = 0xC35A
+        "SIGNAL 0x6D",
+        "HALT",
+    ], cov_cfg)
+    s.pins(28, drive=0, mask=0)   # ALU + CLR + BR EVENT/!EVENT
+    s.pins(4, drive=2, mask=0)    # P1 rising edge -> WAIT HI,P1 passes & EVENT pending
+    s.pins(30, drive=0, mask=0)   # BR !EVENT(nt) + PARITY + LATE + DONE(nt) + first CELL(0)
+    s.pins(45, drive=2, mask=0)   # second CELL(1) + BR SAMPLE(t)/!SAMPLE(nt) + DMEM + HALT
+    s.idle(event=True)
+    s.status()
+    s.read(2, 11, 0x6D)
+    s.write(2, 24, 12)      # data_page = 3 (DMEM[768..1023])
+    s.read(1, 132, 0xC35A)  # 768 + 132 = 900
+    s.write(2, 24, 0)
+
+    # 17) Directed coverage closure: MSB-first stream_tx (PROF_ORDER=1)
+    #     and MSB-first stream_rx (PROF_ORDER=1), plus BR DONE taken.
+    tx_msb = profile(mask=1, pins=0, code=0, order=1, period=4, size=16, base=0)
+    s.start("stream_tx_msb_first", [
+        "START TX,0",
+        "JOIN",
+        "BR DONE,ok_done",
+        "HALT",
+        "ok_done:",
+        "SIGNAL 0x44",
+        "HALT",
+    ], tx_msb, {0: 0xA53C})
+    s.pins(3, drive=0, mask=0)          # START + 2 PRIME cycles
+    for b in range(15, -1, -1):         # MSB-first: bit 15 down to bit 0
+        s.pins(4, 1, (0xA53C >> b) & 1, drive=0)
+    s.pins(4, drive=0, mask=0)          # JOIN + BR DONE + SIGNAL + HALT
+    s.idle(event=True)
+    s.status(stream=True)
+    s.read(2, 11, 0x44)
+
+    rx_msb = profile(mask=0, pins=0, code=0, order=1, period=4, sample=2,
+                     trigger=0, size=16, base=0)
+    s.start("stream_rx_msb_first", [
+        "START RX,0",
+        "JOIN",
+        "HALT",
+    ], rx_msb)
+    for b in range(15, -1, -1):         # MSB-first: bit 15 down to bit 0
+        s.pins(4, drive=(0xA53C >> b) & 1, mask=0)
+    s.pins(12, drive=0, mask=0)
+    s.idle()
+    s.status(stream=True)
+    s.read(1, 0, 0xA53C)
 

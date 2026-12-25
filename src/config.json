@@ -1,44 +1,51 @@
 {
-  "CLOCK_PERIOD": 36,
+  "CLOCK_PERIOD": 40,
   "CLOCK_PORT": "clk",
   "PL_TARGET_DENSITY_PCT": 50,
   "MACROS": {
-    "RM_IHPSG13_1P_256x16_c2_bm_bist": {
+    "RM_IHPSG13_1P_1024x16_c2_bm_bist": {
       "instances": {
         "core.instruction_memory.sram": {
           "location": [
-            3.36,
+            20.0,
             3.78
           ],
           "orientation": "FS"
         },
         "core.packet_memory.sram": {
           "location": [
-            250.64,
+            340.0,
+            3.78
+          ],
+          "orientation": "FS"
+        },
+        "core.trace_memory.sram": {
+          "location": [
+            660.0,
             3.78
           ],
           "orientation": "FS"
         }
       },
       "gds": [
-        "pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x16_c2_bm_bist.gds"
+        "pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_1024x16_c2_bm_bist.gds"
       ],
       "lef": [
-        "pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x16_c2_bm_bist.lef"
+        "pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_1024x16_c2_bm_bist.lef"
       ],
       "lib": {
         "*_typ_*": [
-          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_typ_1p20V_25C.lib"
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_typ_1p20V_25C.lib"
         ],
         "*_fast_*": [
-          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_fast_1p32V_m55C.lib"
         ],
         "*_slow_*": [
-          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_slow_1p08V_125C.lib"
+          "pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_slow_1p08V_125C.lib"
         ]
       },
       "spice": [
-        "pdk_dir::libs.ref/sg13cmos5l_sram/cdl/RM_IHPSG13_1P_256x16_c2_bm_bist.cdl"
+        "pdk_dir::libs.ref/sg13cmos5l_sram/cdl/RM_IHPSG13_1P_1024x16_c2_bm_bist.cdl"
       ]
     }
   },
@@ -52,7 +59,9 @@
     "core.instruction_memory.sram VPWR VGND VDD! VSS!",
     "core.instruction_memory.sram VPWR VGND VDDARRAY! VSS!",
     "core.packet_memory.sram VPWR VGND VDD! VSS!",
-    "core.packet_memory.sram VPWR VGND VDDARRAY! VSS!"
+    "core.packet_memory.sram VPWR VGND VDDARRAY! VSS!",
+    "core.trace_memory.sram VPWR VGND VDD! VSS!",
+    "core.trace_memory.sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
   "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": false,
@@ -61,7 +70,7 @@
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
   "FP_SIZING": "absolute",
   "GRT_ALLOW_CONGESTION": 1,
-  "DRT_OPT_ITERS": 20,
+  "DRT_OPT_ITERS": 40,
   "FP_PDN_VPITCH": 44.96,
   "FP_PDN_VWIDTH": 2.1,
   "FP_PDN_VSPACING": 3.52,

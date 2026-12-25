@@ -6,7 +6,8 @@
 // Description : Top-level UVM testbench module for protocol_asic:
 //               1. Generates the core simulation clock (60 MHz nominal).
 //               2. Instantiates protocol_asic with explicit architectural
-//                  parameter overrides (propagated down to child modules).
+//                  parameter overrides (3x1024x16 SRAMs: paged IMEM, DMEM,
+//                  trace buffer; 16 regs; 16-deep cross-page CALL/RET stack).
 //               3. Runs passive protocol assertions on every negedge clk.
 //               4. Publishes the virtual bus_if via uvm_config_db and launches
 //                  the UVM test (protocol_test).
@@ -26,9 +27,12 @@ module tb_top;
         .BYTE_W(8),
         .INSN_W(16),
         .ADDR_W(8),
+        .PAGE_W(2),
+        .DMEM_ADDR_W(10),
+        .TRACE_ADDR_W(10),
         .NUM_REGS(16),
         .NUM_PINS(8),
-        .STACK_DEPTH(4),
+        .STACK_DEPTH(16),
         .OP_W(4),
         .FN_W(3),
         .IMM_W(8),
@@ -73,4 +77,6 @@ module tb_top;
         run_test("protocol_test");
     end
     initial #500ms $fatal(1, "Simulation timeout");
+
+    `include "protocol_cov.sv"
 endmodule

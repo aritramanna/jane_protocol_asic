@@ -8,7 +8,8 @@
 //               1. Maps control/status registers at 0x0000-0x0030 (CTRL,
 //                  STATUS, PC, ENTRY, FAULT, STEP, RESET, STATE, HISTORY, SYS).
 //               2. Maps the GPR file starting at REGS_BASE (0x0100, 4B stride).
-//               3. Maps IMEM (0x1000), DMEM (0x2000), and CSRs (0x3000) using
+//               3. Maps IMEM (0x1000), DMEM (0x2000), and CSRs (0x3000,
+//                  including extension CSRs 24-30 R/W and 31 R-only) using
 //                  the shared host_space/host_address/host_write bus.
 //               4. Reports mapped, writable, and blocked before data transfer
 //                  so SWD can return FAULT or WAIT ACKs immediately.
@@ -129,7 +130,10 @@ module debug_control #(
                 else if (memory_access && !address[0]) begin
                     blocked = running || (dmem && busy) || (csrs && (busy || armed));
                     writable = !csrs || host_address == 0 ||
-                               (host_address >= 4 && host_address <= 8) || host_address >= 32;
+                               (host_address >= 4 && host_address <= 8) ||
+                               (host_address >= 24 && host_address <= 28) ||
+                               host_address == 30 ||
+                               host_address >= 32;
                     read_data = host_read;
                 end else mapped = 0;
             end

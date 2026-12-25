@@ -7,9 +7,12 @@
 //               emulator ASIC:
 //               1. Integrates the Mode-0 SPI loader (UI4=0), SWD debug target
 //                  (UI4=1), halfword debug aperture, and reset controller.
-//               2. Arbitrates single-port instruction SRAM and packet SRAM
-//                  between host access, sequencer fetch/LD/ST, and TX/RX DMA.
-//               3. Stores four 32-word protocol configuration profile banks
+//               2. Arbitrates three 1024 x 16 single-port SRAMs: paged IMEM
+//                  (code_page/next_page), DMEM (data_page host window), and a
+//                  zero-contention trace ring buffer (CSR 28-31).
+//               3. Exposes extension CSRs 24-31 (page select, next_page,
+//                  hardware breakpoint, pin-change trig_mask, trace control/
+//                  pointer/addr/data) plus four 32-word profile banks
 //                  (CSR 0x20-0x9F) masked via profile_mask().
 //               4. Connects the sequencer, bit engine, TX/RX stream engines,
 //                  and shared pin bank to Tiny Tapeout ui_in/uo_out/uio pads.
@@ -22,9 +25,12 @@ module protocol_asic #(
     parameter int BYTE_W        = 8,
     parameter int INSN_W        = 16,
     parameter int ADDR_W        = 8,
+    parameter int PAGE_W        = 2,
+    parameter int DMEM_ADDR_W   = 10,
+    parameter int TRACE_ADDR_W  = 10,
     parameter int NUM_REGS      = 16,
     parameter int NUM_PINS      = 8,
-    parameter int STACK_DEPTH   = 4,
+    parameter int STACK_DEPTH   = 16,
     parameter int OP_W          = 4,
     parameter int FN_W          = 3,
     parameter int IMM_W         = 8,
@@ -73,20 +79,40 @@ module protocol_asic #(
     logic [SPACE_W-1:0] spi_space, dap_space;
     logic [DATA_W-1:0] spi_data;
     logic mode_meta, debug_mode;
-    // UI4 selects the target. Keep it stable for the complete transaction.
+    logic [4:0] ui_meta, ui_sync;
+    // UI4 selects the target; synchronize UI[7:3] before CSR 13 readback to
+    // prevent metastability on asynchronous pad inputs.
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            mode_meta <= 0;
+            mode_meta  <= 0;
             debug_mode <= 0;
+            ui_meta    <= 5'b0;
+            ui_sync    <= 5'b0;
         end else begin
-            mode_meta <= ui_in[4];
+            mode_meta  <= ui_in[4];
             debug_mode <= mode_meta;
+            ui_meta    <= ui_in[7:3];
+            ui_sync    <= ui_meta;
         end
     end
 
     logic running, late, miso, host_write, ram_write, csr_write;
     logic [SPACE_W-1:0] space;
-    logic [ADDR_W-1:0] address, entry_pc, next_pc, fault_pc, ram_addr;
+    logic [ADDR_W-1:0] address, entry_pc, fault_pc;
+    logic [DMEM_ADDR_W-1:0] ram_addr;
+    logic [PAGE_W+ADDR_W-1:0] next_imem_addr;
+    logic [PAGE_W-1:0] code_page, next_page, data_page;
+    logic [PAGE_W-1:0] cfg_code_page, cfg_next_page;
+    logic set_code_page, set_next_page;
+    logic brk_en;
+    logic [PAGE_W-1:0] brk_page;
+    logic [ADDR_W-1:0] brk_pc;
+    logic [NUM_PINS-1:0] trig_mask, prev_samples;
+    logic stall_out, brk_hit_out, trig_irq;
+    logic trace_en, trace_wrap, trace_full, trace_pin_edge, trace_trig, trace_write;
+    logic [1:0] trace_mode;
+    logic [TRACE_ADDR_W-1:0] trace_ptr, trace_read_addr;
+    logic [DATA_W-1:0] trace_data;
     logic [NUM_PINS-1:0] event_mask, open_drain;
     logic [MSG_W-1:0] message;
     logic [DATA_W-1:0] host_data, host_read, ram_data, csr_data, bus_data;
@@ -102,7 +128,7 @@ module protocol_asic #(
     logic [DATA_W-1:0] phase;
     logic [CRC_W-1:0] bit_crc, tx_crc, rx_crc;
     logic [NUM_PINS-1:0] tx_data, tx_oe;
-    logic [ADDR_W-1:0] tx_addr, rx_addr;
+    logic [DMEM_ADDR_W-1:0] tx_addr, rx_addr;
     logic [DATA_W-1:0] rx_word, first_word, second_word, length, since_eop;
     logic tx_busy, rx_busy, tx_done, rx_done, tx_error, rx_error, rx_write;
     logic receiving, last_stream;
@@ -128,7 +154,7 @@ module protocol_asic #(
     logic config_write;
     logic [DATA_W-1:0] status;
 
-    assign owned = (armed || tx_busy) ? profiles[slot][0 +: DATA_W][NUM_PINS-1:0] : '0;
+    assign owned = (armed || tx_busy) ? profiles[slot][NUM_PINS-1:0] : '0;
     assign active_crc = !last_stream ? bit_crc : receiving ? rx_crc : tx_crc;
     assign stream_done = last_stream && (receiving ? rx_done : tx_done);
     assign stream_error = last_stream && (receiving ? rx_error : tx_error);
@@ -138,7 +164,9 @@ module protocol_asic #(
     assign go = (!running && control && host_data[0]) ||
                 (!running && !paused && (start_req || step_req)) ||
                 (cpu_clear && start_req);
-    assign freeze = paused || (running && pause_req);
+    // Freeze serial engines immediately on pause_req OR breakpoint hit so
+    // streams never advance an extra cycle on the transition into paused.
+    assign freeze = paused || (running && (pause_req || brk_hit_out));
     assign fetch = running || go || resume_req;
     assign clear_tx = tx_clear || pin_clear;
     assign clear_rx = rx_clear || pin_clear;
@@ -153,8 +181,24 @@ module protocol_asic #(
     assign host_config_write = host_write && space == 2 && !stream_busy && !armed;
     assign config_write = running ? csr_write : host_config_write;
     assign status = {{(DATA_W-6){1'b0}}, late, |cause, stream_error, stream_done, armed, running};
+    // Drive code_page strictly from host_config_write (when halted) to avoid
+    // a combinational loop through sequencer.retire -> csr_write -> config_write.
+    assign cfg_code_page = system_reset ? '0 : write_value[PAGE_W-1:0];
+    assign set_code_page = system_reset || (host_config_write && csr_addr == ADDR_W'(CSR_PAGE) && !running);
+    // next_page latch updates on CSR_NEXT_PAGE write; takes effect on next BR/CALL.
+    assign cfg_next_page = write_value[PAGE_W-1:0];
+    assign set_next_page = config_write && csr_addr == ADDR_W'(CSR_NEXT_PAGE);
+    // Programmable pin-change trigger feeds both BR EVENT and outbound IRQ uo_out[1].
+    assign trig_irq = |((rising | falling) & trig_mask);
+    // Trace buffer capture modes: 0=pin edges, 1=stalls, 2=every cycle, 3=edges|stalls.
+    assign trace_pin_edge = (samples != prev_samples);
+    assign trace_trig = (trace_mode == 2'd0) ? trace_pin_edge :
+                        (trace_mode == 2'd1) ? stall_out :
+                        (trace_mode == 2'd2) ? 1'b1 :
+                                               (trace_pin_edge || stall_out);
+    assign trace_write = running && trace_en && (!trace_full || trace_wrap) && trace_trig;
 
-    assign uo_out = {4'b0, paused, running, |message || |cause, miso};
+    assign uo_out = {4'b0, paused, running, |message || |cause || trig_irq, miso};
     assign uio_out = {debug_mode ? swd_out : pin_out[7], pin_out[6:0]};
     assign uio_oe = {debug_mode ? swd_drive : pin_oe[7], pin_oe[6:0]};
     assign space = debug_mode ? dap_space : spi_space;
@@ -213,24 +257,32 @@ module protocol_asic #(
     );
 
     // -------------------------------------------------------------------------
-    // Single-port instruction and packet SRAMs
+    // Single-port SRAMs: instruction (1024x16), packet (1024x16), trace (1024x16)
     // -------------------------------------------------------------------------
     word_ram #(
-        .ADDR_W(ADDR_W),
+        .ADDR_W(ADDR_W + PAGE_W),
         .DATA_W(INSN_W)
     ) instruction_memory (
         .clk, .write_enable(!running && host_write && space == 0),
-        .address(fetch ? next_pc : address),
+        .address(fetch ? next_imem_addr : {code_page, address}),
         .write_data(host_data), .read_data(insn)
     );
     word_ram #(
-        .ADDR_W(ADDR_W),
+        .ADDR_W(DMEM_ADDR_W),
         .DATA_W(DATA_W)
     ) packet_memory (
         .clk, .write_enable(running ? ((rx_write && !clear_rx && !freeze) || ram_write) :
                                      host_write && space == 1 && !stream_busy),
-        .address(tx_busy ? tx_addr : rx_busy ? rx_addr : running ? ram_addr : address),
+        .address(tx_busy ? tx_addr : rx_busy ? rx_addr : running ? ram_addr : {data_page, address}),
         .write_data(running && rx_write ? rx_word : write_value), .read_data(ram_data)
+    );
+    word_ram #(
+        .ADDR_W(TRACE_ADDR_W),
+        .DATA_W(DATA_W)
+    ) trace_memory (
+        .clk, .write_enable(trace_write),
+        .address(trace_write ? trace_ptr : trace_read_addr),
+        .write_data({pc, samples}), .read_data(trace_data)
     );
 
     // A launch latches its slot. Profile contents cannot change mid-transfer.
@@ -244,6 +296,18 @@ module protocol_asic #(
             open_drain <= 0;
             event_mask <= 0;
             msb_first <= 0;
+            data_page <= '0;
+            brk_en <= 1'b0;
+            brk_page <= '0;
+            brk_pc <= '0;
+            trig_mask <= '0;
+            prev_samples <= '0;
+            trace_en <= 1'b0;
+            trace_wrap <= 1'b0;
+            trace_mode <= 2'b00;
+            trace_ptr <= '0;
+            trace_full <= 1'b0;
+            trace_read_addr <= '0;
         end else if (system_reset) begin
             slot <= 0;
             receiving <= 0;
@@ -253,7 +317,28 @@ module protocol_asic #(
             open_drain <= 0;
             event_mask <= 0;
             msb_first <= 0;
+            data_page <= '0;
+            brk_en <= 1'b0;
+            brk_page <= '0;
+            brk_pc <= '0;
+            trig_mask <= '0;
+            prev_samples <= '0;
+            trace_en <= 1'b0;
+            trace_wrap <= 1'b0;
+            trace_mode <= 2'b00;
+            trace_ptr <= '0;
+            trace_full <= 1'b0;
+            trace_read_addr <= '0;
         end else begin
+            prev_samples <= samples;
+            if (trace_write) begin
+                if (trace_ptr == {TRACE_ADDR_W{1'b1}}) begin
+                    trace_full <= 1'b1;
+                    if (trace_wrap) trace_ptr <= '0;
+                end else begin
+                    trace_ptr <= trace_ptr + 1'b1;
+                end
+            end
             if (launch) begin
                 slot <= insn[10:9];
                 receiving <= insn[11];
@@ -270,6 +355,23 @@ module protocol_asic #(
                     6: open_drain <= write_value[7:0];
                     7: msb_first <= write_value[0];
                     8: event_mask <= write_value[7:0];
+                    ADDR_W'(CSR_PAGE): data_page <= write_value[PAGE_W+1:2];
+                    ADDR_W'(CSR_BRK_CTRL): begin
+                        brk_en   <= write_value[ADDR_W+PAGE_W];
+                        brk_page <= write_value[ADDR_W +: PAGE_W];
+                        brk_pc   <= write_value[ADDR_W-1:0];
+                    end
+                    ADDR_W'(CSR_TRIG_MASK): trig_mask <= write_value[NUM_PINS-1:0];
+                    ADDR_W'(CSR_TRACE_CTRL): begin
+                        trace_en   <= write_value[0];
+                        trace_wrap <= write_value[1];
+                        trace_mode <= write_value[3:2];
+                        if (write_value[4]) begin
+                            trace_ptr  <= '0;
+                            trace_full <= 1'b0;
+                        end
+                    end
+                    ADDR_W'(CSR_TRACE_ADDR): trace_read_addr <= write_value[TRACE_ADDR_W-1:0];
                     default: ;
                 endcase
             end
@@ -310,7 +412,7 @@ module protocol_asic #(
             10: csr_data = {8'b0, falling};
             11: csr_data = {8'b0, message};
             12: csr_data = age;
-            13: csr_data = {11'b0, ui_in[7:3]};
+            13: csr_data = {11'b0, ui_sync};
             14: csr_data = length;
             15: csr_data = {15'b0, sample_bit};
             16: csr_data = active_crc[15:0];
@@ -321,6 +423,14 @@ module protocol_asic #(
             21: csr_data = first_word;
             22: csr_data = second_word;
             23: csr_data = since_eop;
+            ADDR_W'(CSR_PAGE): csr_data = {{(DATA_W-3*PAGE_W){1'b0}}, next_page, data_page, code_page};
+            ADDR_W'(CSR_NEXT_PAGE): csr_data = {{(DATA_W-PAGE_W){1'b0}}, next_page};
+            ADDR_W'(CSR_BRK_CTRL): csr_data = {{(DATA_W-ADDR_W-PAGE_W-1){1'b0}}, brk_en, brk_page, brk_pc};
+            ADDR_W'(CSR_TRIG_MASK): csr_data = {{(DATA_W-NUM_PINS){1'b0}}, trig_mask};
+            ADDR_W'(CSR_TRACE_CTRL): csr_data = {{(DATA_W-4){1'b0}}, trace_mode, trace_wrap, trace_en};
+            ADDR_W'(CSR_TRACE_PTR): csr_data = {trace_full, {(DATA_W-TRACE_ADDR_W-1){1'b0}}, trace_ptr};
+            ADDR_W'(CSR_TRACE_ADDR): csr_data = {{(DATA_W-TRACE_ADDR_W){1'b0}}, trace_read_addr};
+            ADDR_W'(CSR_TRACE_DATA): csr_data = trace_data;
             default: csr_data = (csr_addr >= 32 && csr_addr < 160) ?
                 profiles[config_slot][(csr_addr[4:0]*16) +: 16] : 16'b0;
         endcase
@@ -340,6 +450,8 @@ module protocol_asic #(
         .BYTE_W(BYTE_W),
         .INSN_W(INSN_W),
         .ADDR_W(ADDR_W),
+        .PAGE_W(PAGE_W),
+        .DMEM_ADDR_W(DMEM_ADDR_W),
         .NUM_REGS(NUM_REGS),
         .NUM_PINS(NUM_PINS),
         .STACK_DEPTH(STACK_DEPTH),
@@ -356,11 +468,14 @@ module protocol_asic #(
         .resume_req, .pause_req, .step_req, .cpu_clear, .pin_clear, .fault_clear,
         .debug_index(swd_address[2 +: REG_IDX_W]), .debug_data, .pc, .paused, .stepping,
         .clk, .reset_n, .go, .stop, .entry_pc(system_reset ? 8'b0 : entry_pc),
+        .cfg_code_page, .set_code_page, .cfg_next_page, .set_next_page,
+        .brk_en, .brk_page, .brk_pc, .trig_mask,
         .event_mask, .watchdog, .msb_first,
         .insn, .ram_data, .csr_data, .samples, .rising, .falling, .owned,
         .stream_busy, .stream_done, .stream_error, .armed, .sample_ready,
         .sample_bit, .mismatch, .stuff_due, .engine_fault, .run_length,
-        .running, .late, .next_pc, .fault_pc, .cause, .message, .age,
+        .running, .late, .code_page, .next_page, .next_imem_addr, .stall_out, .brk_hit_out,
+        .fault_pc, .cause, .message, .age,
         .gpio_data, .gpio_oe, .clear_rise, .clear_fall, .ram_write, .csr_write,
         .ram_addr, .bus_data, .launch, .arm, .disarm, .cell_request,
         .crc_init, .crc_bit, .clear_run, .operand_bit
@@ -381,7 +496,7 @@ module protocol_asic #(
     );
     stream_tx #(
         .DATA_W(DATA_W),
-        .ADDR_W(ADDR_W),
+        .ADDR_W(DMEM_ADDR_W),
         .NUM_PINS(NUM_PINS),
         .CRC_W(CRC_W),
         .PROFILE_WORDS(PROFILE_WORDS)
@@ -394,7 +509,7 @@ module protocol_asic #(
     );
     stream_rx #(
         .DATA_W(DATA_W),
-        .ADDR_W(ADDR_W),
+        .ADDR_W(DMEM_ADDR_W),
         .NUM_PINS(NUM_PINS),
         .CRC_W(CRC_W),
         .PROFILE_WORDS(PROFILE_WORDS)
