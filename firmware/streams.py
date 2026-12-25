@@ -91,10 +91,10 @@ def usb(s):
     expected = bits(0x69) + token + bits(crc5, 5)
     rx = profile(**common, trigger=1, delimiter=0x80, prefix=8, size=24, skip=8,
                  crc=69, seed=31, xor=31, poly=20, residue=6, check=1, tail=1, limit=60)
-    tx = profile(1, **common, **tail, base=8, size=16, launch=160)
+    tx = profile(1, **common, **tail, base=4, size=16, launch=160)
     reply = wire_bytes([0x80, 0x5A])
-    code = ["START RX,0", "JOIN", "BR ERROR,stop", "LD R0,R7,0", "LD R1,R7,9",
-            "CMP R0,R1", "BR NZ,stop", "LD R0,R7,1", "LD R1,R7,10",
+    code = ["START RX,0", "JOIN", "BR ERROR,stop", "LD R0,R7,0", "LD R1,R7,5",
+            "CMP R0,R1", "BR NZ,stop", "LD R0,R7,1", "LD R1,R7,6",
             "CMP R0,R1", "BR NZ,stop", "START TX,1", "JOIN", "stop:", "HALT"]
     for fault in ("none", "pid", "crc", "stuff", "eop", "address"):
         packet = expected.copy()
@@ -105,7 +105,7 @@ def usb(s):
         if fault == "address":
             packet[8] ^= 1
             packet[-5:] = bits(reflect_crc(packet[8:19], 5, 20), 5)
-        memory = {8: pack(reply), 9: words(expected)[0], 10: words(expected)[1]}
+        memory = {4: pack(reply), 5: words(expected)[0], 6: words(expected)[1]}
         s.start(f"usb_token_{fault}", code, rx | tx, memory)
         s.pins(10, drive=1)
         for level in usb_encode(bits(0x80) + packet, fault == "stuff"):

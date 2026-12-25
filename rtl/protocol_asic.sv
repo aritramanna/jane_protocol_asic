@@ -1,22 +1,77 @@
-// Tiny Tapeout digital interface. Host and program share the same register
-// map. Only the selected client can write either single-port SRAM.
-module protocol_asic (
-    input logic clk, rst_n, ena,
-    input logic [7:0] ui_in, uio_in,
-    output logic [7:0] uo_out, uio_out, uio_oe
+// =============================================================================
+// File        : protocol_asic.sv
+// Author      : Aritra Manna
+// Date        : 2026-12-26
+// Module      : protocol_asic
+// Description : Top-level Tiny Tapeout wrapper for the programmable protocol
+//               emulator ASIC:
+//               1. Integrates the Mode-0 SPI loader (UI4=0), SWD debug target
+//                  (UI4=1), halfword debug aperture, and reset controller.
+//               2. Arbitrates single-port instruction SRAM and packet SRAM
+//                  between host access, sequencer fetch/LD/ST, and TX/RX DMA.
+//               3. Stores four 32-word protocol configuration profile banks
+//                  (CSR 0x20-0x9F) masked via profile_mask().
+//               4. Connects the sequencer, bit engine, TX/RX stream engines,
+//                  and shared pin bank to Tiny Tapeout ui_in/uo_out/uio pads.
+// Clock/Reset : clk, active-low rst_n gated with ena (via reset_controller).
+// Notes       : Only the selected client can write either single-port SRAM.
+//               UI4 selects SWD (1) vs. SPI host loader (0).
+// =============================================================================
+module protocol_asic #(
+    parameter int DATA_W        = 16,
+    parameter int BYTE_W        = 8,
+    parameter int INSN_W        = 16,
+    parameter int ADDR_W        = 8,
+    parameter int NUM_REGS      = 16,
+    parameter int NUM_PINS      = 8,
+    parameter int STACK_DEPTH   = 4,
+    parameter int OP_W          = 4,
+    parameter int FN_W          = 3,
+    parameter int IMM_W         = 8,
+    parameter int CSR_ADDR_W    = 7,
+    parameter int MEM_OFF_W     = 3,
+    parameter int DELAY_W       = 12,
+    parameter int WDOG_W        = 24,
+    parameter int CAUSE_W       = 8,
+    parameter int MSG_W         = 8,
+    parameter int AGE_W         = 16,
+    parameter int NUM_PROFILES  = 4,
+    parameter int PROFILE_WORDS = 32,
+    parameter int CRC_W         = 32,
+    parameter int SPACE_W       = 2,
+    parameter int HOST_PINS_W   = 3,
+    parameter int SWD_WORD_W    = 32,
+    parameter int NUM_RESETS    = 5,
+    parameter int DEBUG_ADDR_W  = 16,
+    parameter int REGS_BASE     = 32'h0000_0100,
+    parameter int PROFILE_END   = 160
+) (
+    input  logic                clk,
+    input  logic                rst_n,
+    input  logic                ena,
+    input  logic [NUM_PINS-1:0] ui_in,
+    input  logic [NUM_PINS-1:0] uio_in,
+    output logic [NUM_PINS-1:0] uo_out,
+    output logic [NUM_PINS-1:0] uio_out,
+    output logic [NUM_PINS-1:0] uio_oe
 );
+    import asic_pkg::*;
+    localparam int REG_IDX_W = $clog2(NUM_REGS);
     logic reset_n, cpu_clear, bit_clear, tx_clear, rx_clear, pin_clear;
     logic system_reset, fault_clear, start_req, pause_req, step_req;
-    logic [7:0] reset_cause, clear_history, pc;
-    logic [4:0] reset_request;
+    logic [CAUSE_W-1:0] reset_cause, clear_history, cause;
+    logic [ADDR_W-1:0] pc;
+    logic [NUM_RESETS-1:0] reset_request;
     logic paused, stepping;
-    logic [15:0] debug_data;
+    logic [DATA_W-1:0] debug_data;
     logic swd_drive, swd_out, swd_write, mapped, writable, blocked;
-    logic [15:0] swd_address, swd_wdata, swd_rdata;
+    logic [DEBUG_ADDR_W-1:0] swd_address;
+    logic [DATA_W-1:0] swd_wdata, swd_rdata;
     logic spi_write, dap_write;
-    logic [7:0] spi_address, dap_address, pin_out, pin_oe;
-    logic [1:0] spi_space, dap_space;
-    logic [15:0] spi_data;
+    logic [ADDR_W-1:0] spi_address, dap_address;
+    logic [NUM_PINS-1:0] pin_out, pin_oe;
+    logic [SPACE_W-1:0] spi_space, dap_space;
+    logic [DATA_W-1:0] spi_data;
     logic mode_meta, debug_mode;
     // UI4 selects the target. Keep it stable for the complete transaction.
     always_ff @(posedge clk or negedge reset_n) begin
@@ -30,47 +85,74 @@ module protocol_asic (
     end
 
     logic running, late, miso, host_write, ram_write, csr_write;
-    logic [1:0] space;
-    logic [7:0] address, entry_pc, event_mask, open_drain, next_pc;
-    logic [7:0] fault_pc, cause, message, ram_addr;
-    logic [15:0] host_data, host_read, insn, ram_data, csr_data, bus_data, age;
-    logic [23:0] watchdog;
+    logic [SPACE_W-1:0] space;
+    logic [ADDR_W-1:0] address, entry_pc, next_pc, fault_pc, ram_addr;
+    logic [NUM_PINS-1:0] event_mask, open_drain;
+    logic [MSG_W-1:0] message;
+    logic [DATA_W-1:0] host_data, host_read, ram_data, csr_data, bus_data;
+    logic [INSN_W-1:0] insn;
+    logic [AGE_W-1:0] age;
+    logic [WDOG_W-1:0] watchdog;
     logic msb_first;
-    logic [7:0] samples, rising, falling, gpio_data, gpio_oe, clear_rise, clear_fall;
+    logic [NUM_PINS-1:0] samples, rising, falling, gpio_data, gpio_oe, clear_rise, clear_fall;
     logic launch, arm, disarm, cell_request, crc_init, crc_bit, clear_run, operand_bit;
     logic armed, sample_ready, sample_bit, mismatch, stuff_due, engine_fault;
-    logic [7:0] run_length, bit_data, bit_oe;
-    logic [15:0] phase;
-    logic [31:0] bit_crc, tx_crc, rx_crc;
-    logic [7:0] tx_data, tx_oe, tx_addr, rx_addr;
-    logic [15:0] rx_word, first_word, second_word, length, since_eop;
+    logic [BYTE_W-1:0] run_length;
+    logic [NUM_PINS-1:0] bit_data, bit_oe;
+    logic [DATA_W-1:0] phase;
+    logic [CRC_W-1:0] bit_crc, tx_crc, rx_crc;
+    logic [NUM_PINS-1:0] tx_data, tx_oe;
+    logic [ADDR_W-1:0] tx_addr, rx_addr;
+    logic [DATA_W-1:0] rx_word, first_word, second_word, length, since_eop;
     logic tx_busy, rx_busy, tx_done, rx_done, tx_error, rx_error, rx_write;
     logic receiving, last_stream;
-    logic [1:0] slot;
-    asic_pkg::profile_t profiles [0:3];
-    wire [7:0] owned = (armed || tx_busy) ? profiles[slot][0 +: 16][7:0] : 0;
-    wire [31:0] active_crc = !last_stream ? bit_crc : receiving ? rx_crc : tx_crc;
-    wire stream_done = last_stream && (receiving ? rx_done : tx_done);
-    wire stream_error = last_stream && (receiving ? rx_error : tx_error);
-    wire stream_busy = tx_busy || rx_busy;
-    wire control = host_write && space == 3;
-    wire resume_req = paused && (start_req || step_req) && !cpu_clear;
-    wire go = (!running && control && host_data[0]) ||
-              (!running && !paused && (start_req || step_req)) ||
-              (cpu_clear && start_req);
-    wire freeze = paused || (running && pause_req);
-    wire fetch = running || go || resume_req;
-    wire clear_tx = tx_clear || pin_clear;
-    wire clear_rx = rx_clear || pin_clear;
-    wire stop = running && control && !host_data[0];
-    wire [7:0] csr_addr = running ? insn[7:0] : address;
+    logic [$clog2(NUM_PROFILES)-1:0] slot;
+    logic [PROFILE_WORDS*DATA_W-1:0] profiles [0:NUM_PROFILES-1];
+    logic [NUM_PINS-1:0] owned;
+    logic [CRC_W-1:0] active_crc;
+    logic stream_done;
+    logic stream_error;
+    logic stream_busy;
+    logic control;
+    logic resume_req;
+    logic go;
+    logic freeze;
+    logic fetch;
+    logic clear_tx;
+    logic clear_rx;
+    logic stop;
+    logic [ADDR_W-1:0] csr_addr;
+    logic [$clog2(NUM_PROFILES)-1:0] config_slot;
+    logic [DATA_W-1:0] write_value;
+    logic host_config_write;
+    logic config_write;
+    logic [DATA_W-1:0] status;
+
+    assign owned = (armed || tx_busy) ? profiles[slot][0 +: DATA_W][NUM_PINS-1:0] : '0;
+    assign active_crc = !last_stream ? bit_crc : receiving ? rx_crc : tx_crc;
+    assign stream_done = last_stream && (receiving ? rx_done : tx_done);
+    assign stream_error = last_stream && (receiving ? rx_error : tx_error);
+    assign stream_busy = tx_busy || rx_busy;
+    assign control = host_write && space == 3;
+    assign resume_req = paused && (start_req || step_req) && !cpu_clear;
+    assign go = (!running && control && host_data[0]) ||
+                (!running && !paused && (start_req || step_req)) ||
+                (cpu_clear && start_req);
+    assign freeze = paused || (running && pause_req);
+    assign fetch = running || go || resume_req;
+    assign clear_tx = tx_clear || pin_clear;
+    assign clear_rx = rx_clear || pin_clear;
+    assign stop = running && control && !host_data[0];
+    assign csr_addr = running ?
+        {{(ADDR_W-CSR_ADDR_W){1'b0}}, insn[CSR_ADDR_W-1:0]} :
+        address;
     // Profile space starts at 0x20. Two-bit subtraction wraps slot 3 at 0x80.
-    wire [1:0] config_slot = csr_addr[6:5] - 2'd1;
-    wire [15:0] write_value = running ? bus_data : host_data;
+    assign config_slot = csr_addr[6:5] - 2'd1;
+    assign write_value = running ? bus_data : host_data;
     // A suspended stream keeps ownership until completion or explicit abort.
-    wire host_config_write = host_write && space == 2 && !stream_busy && !armed;
-    wire config_write = running ? csr_write : host_config_write;
-    wire [15:0] status = {10'b0, late, |cause, stream_error, stream_done, armed, running};
+    assign host_config_write = host_write && space == 2 && !stream_busy && !armed;
+    assign config_write = running ? csr_write : host_config_write;
+    assign status = {{(DATA_W-6){1'b0}}, late, |cause, stream_error, stream_done, armed, running};
 
     assign uo_out = {4'b0, paused, running, |message || |cause, miso};
     assign uio_out = {debug_mode ? swd_out : pin_out[7], pin_out[6:0]};
@@ -80,17 +162,40 @@ module protocol_asic (
     assign host_data = debug_mode ? swd_wdata : spi_data;
     assign host_write = debug_mode ? dap_write : spi_write;
 
-    host_port loader (
+    // -------------------------------------------------------------------------
+    // Submodule instantiations: host loader, SWD target, debug aperture, reset
+    // -------------------------------------------------------------------------
+    host_port #(
+        .DATA_W(DATA_W),
+        .ADDR_W(ADDR_W),
+        .SPACE_W(SPACE_W),
+        .HOST_PINS_W(HOST_PINS_W)
+    ) loader (
         .clk, .reset_n, .host_pins(debug_mode ? 3'b100 : ui_in[2:0]),
         .read_data(host_read), .miso, .write_strobe(spi_write),
         .space(spi_space), .address(spi_address), .write_data(spi_data)
     );
-    swd_target target (
+    swd_target #(
+        .DEBUG_ADDR_W(DEBUG_ADDR_W),
+        .DATA_W(DATA_W),
+        .SWD_WORD_W(SWD_WORD_W)
+    ) target (
         .clk, .reset_n, .selected(debug_mode), .swclk(ui_in[3]), .swdio(uio_in[7]),
         .drive(swd_drive), .value(swd_out), .address(swd_address), .write_data(swd_wdata),
         .write_enable(swd_write), .read_data(swd_rdata), .mapped, .writable, .blocked
     );
-    debug_control debug_regs (
+    debug_control #(
+        .DEBUG_ADDR_W(DEBUG_ADDR_W),
+        .DATA_W(DATA_W),
+        .BYTE_W(BYTE_W),
+        .ADDR_W(ADDR_W),
+        .SPACE_W(SPACE_W),
+        .CAUSE_W(CAUSE_W),
+        .NUM_RESETS(NUM_RESETS),
+        .NUM_REGS(NUM_REGS),
+        .REGS_BASE(REGS_BASE),
+        .PROFILE_END(PROFILE_END)
+    ) debug_regs (
         .address(swd_address), .write_data(swd_wdata[7:0]), .host_read, .reg_data(debug_data),
         .write_enable(swd_write), .running, .paused, .stepping, .busy(stream_busy),
         .armed, .stream_error, .pc, .entry_pc, .cause, .fault_pc, .reset_cause,
@@ -99,17 +204,29 @@ module protocol_asic (
         .start_req, .pause_req, .step_req, .fault_clear, .reset_request,
         .system_reset, .clear_history
     );
-    reset_controller resets (
+    reset_controller #(
+        .NUM_RESETS(NUM_RESETS),
+        .CAUSE_W(CAUSE_W)
+    ) resets (
         .clk, .rst_n, .ena, .system_reset, .reset_request, .clear_history,
         .reset_n, .cpu_clear, .bit_clear, .tx_clear, .rx_clear, .pin_clear, .reset_cause
     );
 
-    word_ram instruction_memory (
+    // -------------------------------------------------------------------------
+    // Single-port instruction and packet SRAMs
+    // -------------------------------------------------------------------------
+    word_ram #(
+        .ADDR_W(ADDR_W),
+        .DATA_W(INSN_W)
+    ) instruction_memory (
         .clk, .write_enable(!running && host_write && space == 0),
         .address(fetch ? next_pc : address),
         .write_data(host_data), .read_data(insn)
     );
-    word_ram packet_memory (
+    word_ram #(
+        .ADDR_W(ADDR_W),
+        .DATA_W(DATA_W)
+    ) packet_memory (
         .clk, .write_enable(running ? ((rx_write && !clear_rx && !freeze) || ram_write) :
                                      host_write && space == 1 && !stream_busy),
         .address(tx_busy ? tx_addr : rx_busy ? rx_addr : running ? ram_addr : address),
@@ -159,9 +276,12 @@ module protocol_asic (
         end
     end
 
-    for (genvar bank = 0; bank < 4; bank++) begin : g_profile
-        for (genvar word_id = 0; word_id < 32; word_id++) begin : g_word
-            localparam logic [15:0] MASK = asic_pkg::profile_mask(word_id);
+    // -------------------------------------------------------------------------
+    // Protocol configuration profile banks (CSR 0x20-0x9F, 4 x 32 words)
+    // -------------------------------------------------------------------------
+    for (genvar bank = 0; bank < NUM_PROFILES; bank++) begin : g_profile
+        for (genvar word_id = 0; word_id < PROFILE_WORDS; word_id++) begin : g_word
+            localparam logic [DATA_W-1:0] MASK = profile_mask(word_id[4:0]);
             localparam logic [7:0] ADDR = 32 + bank*32 + word_id;
             always_ff @(posedge clk or negedge reset_n) begin
                 if (!reset_n) profiles[bank][(word_id*16) +: 16] <= 0;
@@ -172,6 +292,9 @@ module protocol_asic (
         end
     end
 
+    // -------------------------------------------------------------------------
+    // CSR and host readback mux
+    // -------------------------------------------------------------------------
     always_comb begin
         case (csr_addr)
             0: csr_data = {8'b0, entry_pc};
@@ -209,9 +332,29 @@ module protocol_asic (
         endcase
     end
 
-    sequencer core (
+    // -------------------------------------------------------------------------
+    // Core execution engines: sequencer, bit engine, TX/RX streams, pin bank
+    // -------------------------------------------------------------------------
+    sequencer #(
+        .DATA_W(DATA_W),
+        .BYTE_W(BYTE_W),
+        .INSN_W(INSN_W),
+        .ADDR_W(ADDR_W),
+        .NUM_REGS(NUM_REGS),
+        .NUM_PINS(NUM_PINS),
+        .STACK_DEPTH(STACK_DEPTH),
+        .OP_W(OP_W),
+        .FN_W(FN_W),
+        .IMM_W(IMM_W),
+        .MEM_OFF_W(MEM_OFF_W),
+        .DELAY_W(DELAY_W),
+        .WDOG_W(WDOG_W),
+        .CAUSE_W(CAUSE_W),
+        .MSG_W(MSG_W),
+        .AGE_W(AGE_W)
+    ) core (
         .resume_req, .pause_req, .step_req, .cpu_clear, .pin_clear, .fault_clear,
-        .debug_index(swd_address[4:2]), .debug_data, .pc, .paused, .stepping,
+        .debug_index(swd_address[2 +: REG_IDX_W]), .debug_data, .pc, .paused, .stepping,
         .clk, .reset_n, .go, .stop, .entry_pc(system_reset ? 8'b0 : entry_pc),
         .event_mask, .watchdog, .msb_first,
         .insn, .ram_data, .csr_data, .samples, .rising, .falling, .owned,
@@ -222,7 +365,13 @@ module protocol_asic (
         .ram_addr, .bus_data, .launch, .arm, .disarm, .cell_request,
         .crc_init, .crc_bit, .clear_run, .operand_bit
     );
-    bit_engine cells_unit (
+    bit_engine #(
+        .DATA_W(DATA_W),
+        .BYTE_W(BYTE_W),
+        .NUM_PINS(NUM_PINS),
+        .CRC_W(CRC_W),
+        .PROFILE_WORDS(PROFILE_WORDS)
+    ) cells_unit (
         .freeze, .clear(bit_clear || pin_clear),
         .clk, .reset_n, .running, .go, .cfg(profiles[slot]), .samples,
         .arm, .disarm, .cell_request, .operand_bit, .crc_init, .crc_bit, .clear_run,
@@ -230,21 +379,35 @@ module protocol_asic (
         .fault(engine_fault), .data(bit_data), .enables(bit_oe), .run_length, .phase,
         .crc(bit_crc)
     );
-    stream_tx transmitter (
+    stream_tx #(
+        .DATA_W(DATA_W),
+        .ADDR_W(ADDR_W),
+        .NUM_PINS(NUM_PINS),
+        .CRC_W(CRC_W),
+        .PROFILE_WORDS(PROFILE_WORDS)
+    ) transmitter (
         .freeze, .clear(clear_tx),
         .clk, .reset_n, .running, .go, .start(launch && !insn[11]),
         .cfg(profiles[slot]), .ram_data, .since_eop, .ram_address(tx_addr),
         .data(tx_data), .enables(tx_oe), .busy(tx_busy), .done(tx_done),
         .error(tx_error), .crc(tx_crc)
     );
-    stream_rx receiver (
+    stream_rx #(
+        .DATA_W(DATA_W),
+        .ADDR_W(ADDR_W),
+        .NUM_PINS(NUM_PINS),
+        .CRC_W(CRC_W),
+        .PROFILE_WORDS(PROFILE_WORDS)
+    ) receiver (
         .freeze, .clear(clear_rx),
         .clk, .reset_n, .running, .go, .start(launch && insn[11]),
         .cfg(profiles[slot]), .samples, .busy(rx_busy), .done(rx_done),
         .error(rx_error), .ram_write(rx_write), .ram_address(rx_addr),
         .ram_word(rx_word), .first_word, .second_word, .length, .since_eop, .crc(rx_crc)
     );
-    pin_bank pins (
+    pin_bank #(
+        .NUM_PINS(NUM_PINS)
+    ) pins (
         .clk, .reset_n, .running(running || paused), .clear(pin_clear), .pad_in(uio_in), .open_drain,
         .clear_rise, .clear_fall, .gpio_data, .gpio_oe, .owned,
         .engine_data(armed ? bit_data : tx_data), .engine_oe(armed ? bit_oe : tx_oe),

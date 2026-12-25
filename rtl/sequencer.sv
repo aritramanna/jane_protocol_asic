@@ -1,101 +1,211 @@
-// Single-issue sequencer. next_pc drives the synchronous instruction RAM
-// directly. A stalled opcode is fetched again and cannot retire twice.
-module sequencer (
-    input logic clk, reset_n, go, stop, resume_req, pause_req, step_req,
-    input logic cpu_clear, pin_clear, fault_clear,
-    input logic [2:0] debug_index,
-    output logic [15:0] debug_data,
-    output logic [7:0] pc,
-    output logic paused, stepping,
-    input logic [7:0] entry_pc, event_mask,
-    input logic [23:0] watchdog,
-    input logic msb_first,
-    input logic [15:0] insn, ram_data, csr_data,
-    input logic [7:0] samples, rising, falling, owned,
-    input logic stream_busy, stream_done, stream_error, armed,
-    input logic sample_ready, sample_bit, mismatch, stuff_due, engine_fault,
-    input logic [7:0] run_length,
-    output logic running, late,
-    output logic [7:0] next_pc, fault_pc, cause, message,
-    output logic [15:0] age,
-    output logic [7:0] gpio_data, gpio_oe, clear_rise, clear_fall,
-    output logic ram_write, csr_write,
-    output logic [7:0] ram_addr,
-    output logic [15:0] bus_data,
-    output logic launch, arm, disarm, cell_request, crc_init, crc_bit, clear_run,
-    output logic operand_bit
+// =============================================================================
+// File        : sequencer.sv
+// Author      : Aritra Manna
+// Date        : 2026-12-26
+// Module      : sequencer
+// Description : Single-issue, non-pipelined 16-bit protocol sequencer:
+//               1. Executes 16-bit instructions with a parameterized register
+//                  file (default 16 x 16-bit) and deterministic 1-cycle GPIO,
+//                  ALU, shift, branch, and CSR operations.
+//               2. Includes a parameterized hardware return stack (default 4
+//                  entries) for 1-cycle CALL/RET subroutine calls with overflow
+//                  and underflow fault detection (FAULT_STACK).
+//               3. Provides cycle-accurate blocking primitives (WAIT, DELAY,
+//                  AT, JOIN, CELL) guarded by a programmable stall watchdog.
+//               4. Captures first fault cause and fault_pc; stalled opcodes
+//                  re-fetch cleanly and can never retire twice.
+// Clock/Reset : clk, active-low async reset_n; next_pc drives IMEM directly.
+// Notes       : A stalled instruction re-fetches and cannot retire twice.
+// =============================================================================
+module sequencer #(
+    parameter int DATA_W      = 16,
+    parameter int BYTE_W      = 8,
+    parameter int INSN_W      = 16,
+    parameter int ADDR_W      = 8,
+    parameter int NUM_REGS    = 16,
+    parameter int NUM_PINS    = 8,
+    parameter int STACK_DEPTH = 4,
+    parameter int OP_W        = 4,
+    parameter int FN_W        = 3,
+    parameter int IMM_W       = 8,
+    parameter int MEM_OFF_W   = 3,
+    parameter int DELAY_W     = 12,
+    parameter int WDOG_W      = 24,
+    parameter int CAUSE_W     = 8,
+    parameter int MSG_W       = 8,
+    parameter int AGE_W       = 16
+) (
+    input  logic                        clk,
+    input  logic                        reset_n,
+    input  logic                        go,
+    input  logic                        stop,
+    input  logic                        resume_req,
+    input  logic                        pause_req,
+    input  logic                        step_req,
+    input  logic                        cpu_clear,
+    input  logic                        pin_clear,
+    input  logic                        fault_clear,
+    input  logic [$clog2(NUM_REGS)-1:0] debug_index,
+    output logic [DATA_W-1:0]           debug_data,
+    output logic [ADDR_W-1:0]           pc,
+    output logic                        paused,
+    output logic                        stepping,
+    input  logic [ADDR_W-1:0]           entry_pc,
+    input  logic [NUM_PINS-1:0]         event_mask,
+    input  logic [WDOG_W-1:0]           watchdog,
+    input  logic                        msb_first,
+    input  logic [INSN_W-1:0]           insn,
+    input  logic [DATA_W-1:0]           ram_data,
+    input  logic [DATA_W-1:0]           csr_data,
+    input  logic [NUM_PINS-1:0]         samples,
+    input  logic [NUM_PINS-1:0]         rising,
+    input  logic [NUM_PINS-1:0]         falling,
+    input  logic [NUM_PINS-1:0]         owned,
+    input  logic                        stream_busy,
+    input  logic                        stream_done,
+    input  logic                        stream_error,
+    input  logic                        armed,
+    input  logic                        sample_ready,
+    input  logic                        sample_bit,
+    input  logic                        mismatch,
+    input  logic                        stuff_due,
+    input  logic                        engine_fault,
+    input  logic [BYTE_W-1:0]           run_length,
+    output logic                        running,
+    output logic                        late,
+    output logic [ADDR_W-1:0]           next_pc,
+    output logic [ADDR_W-1:0]           fault_pc,
+    output logic [CAUSE_W-1:0]          cause,
+    output logic [MSG_W-1:0]            message,
+    output logic [AGE_W-1:0]            age,
+    output logic [NUM_PINS-1:0]         gpio_data,
+    output logic [NUM_PINS-1:0]         gpio_oe,
+    output logic [NUM_PINS-1:0]         clear_rise,
+    output logic [NUM_PINS-1:0]         clear_fall,
+    output logic                        ram_write,
+    output logic                        csr_write,
+    output logic [ADDR_W-1:0]           ram_addr,
+    output logic [DATA_W-1:0]           bus_data,
+    output logic                        launch,
+    output logic                        arm,
+    output logic                        disarm,
+    output logic                        cell_request,
+    output logic                        crc_init,
+    output logic                        crc_bit,
+    output logic                        clear_run,
+    output logic                        operand_bit
 );
-    logic [15:0] regs [0:7];
-    logic [15:0] tx, rx;
-    logic zero, carry, parity;
-    assign debug_data = regs[debug_index];
-    logic [23:0] elapsed;
-    logic [11:0] delay_left;
-    logic load_pending;
-    // 4-entry hardware return stack for deterministic 1-cycle CALL / RET.
-    logic [7:0] ret_stack [0:3];
-    logic [2:0] sp;
-    wire [3:0] op = insn[15:12];
-    wire [2:0] fn = insn[11:9];
-    wire [2:0] dst = insn[8:6];
-    wire [2:0] src = insn[5:3];
-    wire [2:0] wait_pin = insn[9:7];
-    logic [7:0] dst_sel;
-    logic [15:0] dst_value;
-    logic dst_sample;
-    wire [15:0] imm = {{7{insn[8]}}, insn[8:0]};
-    wire [15:0] target_age = {4'b0, insn[11:0]};
-    wire [16:0] address_sum = {1'b0, regs[insn[7:5]]} + {12'b0, insn[4:0]};
-    wire tx_bit = msb_first ? tx[15] : tx[0];
-    wire pending = |((rising | falling) & event_mask);
-    wire [15:0] conditions = {
+    import asic_pkg::*;
+    localparam int REG_IDX_W   = $clog2(NUM_REGS);
+    localparam int PIN_IDX_W   = $clog2(NUM_PINS);
+    localparam int STACK_IDX_W = $clog2(STACK_DEPTH);
+    localparam int STACK_PTR_W = $clog2(STACK_DEPTH) + 1;
+
+    // -------------------------------------------------------------------------
+    // Local signal declarations
+    // -------------------------------------------------------------------------
+    logic [DATA_W-1:0]      regs [0:NUM_REGS-1];
+    logic [DATA_W-1:0]      tx, rx;
+    logic                   zero, carry, parity;
+    logic [WDOG_W-1:0]      elapsed;
+    logic [DELAY_W-1:0]     delay_left;
+    logic                   load_pending;
+    // Hardware return stack for deterministic 1-cycle CALL / RET.
+    logic [ADDR_W-1:0]      ret_stack [0:STACK_DEPTH-1];
+    logic [STACK_PTR_W-1:0] sp;
+    logic [OP_W-1:0]        op;
+    logic [FN_W-1:0]        fn;
+    logic [REG_IDX_W-1:0]   imm_reg;
+    logic [REG_IDX_W-1:0]   dst;
+    logic [PIN_IDX_W-1:0]   pin;
+    logic [REG_IDX_W-1:0]   src;
+    logic [REG_IDX_W-1:0]   mem_reg;
+    logic [REG_IDX_W-1:0]   mem_base;
+    logic [MEM_OFF_W-1:0]   mem_off;
+    logic [PIN_IDX_W-1:0]   wait_pin;
+    logic [NUM_REGS-1:0]    dst_sel;
+    logic [NUM_PINS-1:0]    pin_sel;
+    logic [DATA_W-1:0]      dst_value;
+    logic                   pin_sample;
+    logic [DATA_W-1:0]      imm;
+    logic [AGE_W-1:0]       target_age;
+    logic [DATA_W:0]        address_sum;
+    logic                   tx_bit;
+    logic                   pending;
+    logic [15:0]            conditions;
+    logic [3:0]             wait_ok;
+    logic                   busy;
+    logic                   pin_write;
+    logic                   halt;
+    logic                   stall, retire;
+    logic [CAUSE_W-1:0]     fault;
+    logic [DATA_W:0]        alu;
+
+    // -------------------------------------------------------------------------
+    // Continuous assignments
+    // -------------------------------------------------------------------------
+    assign debug_data  = regs[debug_index];
+    assign op          = insn[INSN_W-1 -: OP_W];
+    assign fn          = insn[INSN_W-OP_W-1 -: FN_W];
+    assign imm_reg     = insn[INSN_W-OP_W-1 -: REG_IDX_W];
+    assign dst         = insn[INSN_W-OP_W-FN_W-1 -: REG_IDX_W];
+    assign pin         = insn[INSN_W-OP_W-FN_W-1 -: PIN_IDX_W];
+    assign src         = (op == OP_GPIO) ? insn[2 +: REG_IDX_W]
+                                         : insn[1 +: REG_IDX_W];
+    assign mem_reg     = insn[INSN_W-OP_W-2 -: REG_IDX_W];
+    assign mem_base    = insn[MEM_OFF_W +: REG_IDX_W];
+    assign mem_off     = insn[MEM_OFF_W-1:0];
+    assign wait_pin    = insn[7 +: PIN_IDX_W];
+    assign imm         = {{(DATA_W-IMM_W){insn[IMM_W-1]}}, insn[IMM_W-1:0]};
+    assign target_age  = {{(AGE_W-DELAY_W){1'b0}}, insn[DELAY_W-1:0]};
+    assign address_sum = {1'b0, regs[mem_base]} +
+                         {{(DATA_W+1-MEM_OFF_W){1'b0}}, mem_off};
+    assign tx_bit      = msb_first ? tx[15] : tx[0];
+    assign pending     = |((rising | falling) & event_mask);
+    assign conditions  = {
         !pending, pending, !parity, parity, late, stream_error, stream_done,
         stuff_due, mismatch, !sample_bit, sample_bit, !carry, carry, !zero, zero, 1'b1
     };
-    wire [3:0] wait_ok = {falling[wait_pin], rising[wait_pin],
+    assign wait_ok     = {falling[wait_pin], rising[wait_pin],
                           samples[wait_pin], !samples[wait_pin]};
-    wire busy = stream_busy || armed;
-    wire pin_write = op == 4 && fn != 5 && fn != 7;
-    wire halt = op == 0 && insn[11:8] == 0;
-    logic stall, retire;
-    logic [7:0] fault;
-    logic [16:0] alu;
+    assign busy        = stream_busy || armed;
+    assign pin_write   = op == OP_GPIO && fn != 5 && fn != 7;
+    assign halt        = op == OP_SYS && insn[11:8] == 0;
 
-    // Decode the instruction destination once. The binary dst bits otherwise
-    // drive many independent register and pin muxes across the sequencer.
+    // -------------------------------------------------------------------------
+    // One-hot destination register and GPIO pin decode
+    // Decode once so binary bits do not fan out into separate muxes across
+    // the sequencer.
+    // -------------------------------------------------------------------------
     always_comb begin
-        dst_sel = 8'b0;
-        case (dst)
-            3'd0: dst_sel = 8'b0000_0001;
-            3'd1: dst_sel = 8'b0000_0010;
-            3'd2: dst_sel = 8'b0000_0100;
-            3'd3: dst_sel = 8'b0000_1000;
-            3'd4: dst_sel = 8'b0001_0000;
-            3'd5: dst_sel = 8'b0010_0000;
-            3'd6: dst_sel = 8'b0100_0000;
-            3'd7: dst_sel = 8'b1000_0000;
-        endcase
-        dst_value = 16'b0;
-        dst_sample = 1'b0;
-        for (int i = 0; i < 8; i++) begin
-            dst_value |= regs[i] & {16{dst_sel[i]}};
-            dst_sample |= samples[i] & dst_sel[i];
-        end
+        dst_sel = '0;
+        dst_sel[dst] = 1'b1;
+        pin_sel = '0;
+        pin_sel[pin] = 1'b1;
+        dst_value = '0;
+        for (int i = 0; i < NUM_REGS; i++)
+            dst_value |= regs[i] & {DATA_W{dst_sel[i]}};
+        pin_sample = 1'b0;
+        for (int i = 0; i < NUM_PINS; i++)
+            pin_sample |= samples[i] & pin_sel[i];
     end
 
-    assign ram_addr = address_sum[7:0];
-    assign bus_data = regs[insn[10:8]];
+    assign ram_addr = address_sum[ADDR_W-1:0];
+    assign bus_data = regs[mem_reg];
     assign operand_bit = dst_value[0];
-    assign cell_request = running && !pause_req && op == 14 && fn == 1 && armed;
-    assign ram_write = retire && op == 12 && insn[11];
-    assign csr_write = retire && op == 11 && insn[11];
-    assign launch = retire && op == 13;
-    assign arm = retire && op == 14 && fn == 0;
-    assign disarm = retire && op == 14 && fn == 2;
-    assign crc_init = retire && op == 14 && fn == 4;
-    assign clear_run = retire && op == 14 && fn == 5;
-    assign crc_bit = retire && op == 10 && fn == 6;
+    assign cell_request = running && !pause_req && op == OP_BIT && fn == 1 && armed;
+    assign ram_write = retire && op == OP_MEM && insn[11];
+    assign csr_write = retire && op == OP_CSR && insn[11];
+    assign launch = retire && op == OP_START;
+    assign arm = retire && op == OP_BIT && fn == 0;
+    assign disarm = retire && op == OP_BIT && fn == 2;
+    assign crc_init = retire && op == OP_BIT && fn == 4;
+    assign clear_run = retire && op == OP_BIT && fn == 5;
+    assign crc_bit = retire && op == OP_SHIFT && fn == 6;
 
+    // -------------------------------------------------------------------------
+    // ALU datapath (shared by OP_ALU and OP_ADDI)
+    // -------------------------------------------------------------------------
     always_comb begin
         case (fn)
             0: alu = {1'b0, regs[src]};
@@ -106,39 +216,42 @@ module sequencer (
             5: alu = {1'b0, dst_value ^ regs[src]};
             default: alu = {1'b0, ~regs[src]};
         endcase
-        if (op == 3) alu = {1'b0, regs[fn]} + {1'b0, imm};
+        if (op == OP_ADDI) alu = {1'b0, regs[imm_reg]} + {1'b0, imm};
     end
 
+    // -------------------------------------------------------------------------
+    // Stall, fault detection, next-PC, and edge-clear control
     // Watchdog counts consecutive clocks spent on a blocking instruction.
+    // -------------------------------------------------------------------------
     always_comb begin
         stall = 0;
-        fault = 0;
+        fault = FAULT_NONE;
         case (op)
-            0: begin
+            OP_SYS: begin
                 if (insn[11:8] == 5) begin
-                    if (sp == 3'd4) fault = 6; // CALL stack overflow
+                    if (sp == STACK_PTR_W'(STACK_DEPTH)) fault = FAULT_STACK; // CALL stack overflow
                 end else if (insn[11:8] == 6) begin
-                    if (|insn[7:0]) fault = 1; // RET takes no operand
-                    else if (sp == 3'd0) fault = 6; // RET stack underflow
-                end else if (insn[11:8] > 4) fault = 1;
+                    if (|insn[ADDR_W-1:0]) fault = FAULT_ILLEGAL; // RET takes no operand
+                    else if (sp == '0) fault = FAULT_STACK; // RET stack underflow
+                end else if (insn[11:8] > 4) fault = FAULT_ILLEGAL;
             end
-            4: if (pin_write && |(owned & dst_sel)) fault = 2;
-            5: stall = !wait_ok[insn[11:10]];
-            6: begin
-                if (insn[11:0] == 0) fault = 1;
+            OP_GPIO: if (pin_write && |(owned & pin_sel)) fault = FAULT_CONFLICT;
+            OP_WAIT: stall = !wait_ok[insn[11:10]];
+            OP_DELAY: begin
+                if (insn[11:0] == 0) fault = FAULT_ILLEGAL;
                 stall = (delay_left == 0) ? insn[11:0] > 1 : delay_left > 1;
             end
-            7: stall = age < target_age;
-            11: if (insn[11] && busy) fault = 2;
-            12: begin
+            OP_AT: stall = age < target_age;
+            OP_CSR: if (insn[11] && busy) fault = FAULT_CONFLICT;
+            OP_MEM: begin
                 stall = !insn[11] && !load_pending;
-                if (stream_busy || |address_sum[16:8]) fault = 3;
+                if (stream_busy || |address_sum[16:8]) fault = FAULT_MEM;
             end
-            13: if (busy || |insn[8:0]) fault = 2;
-            14: case (fn)
-                0: if (busy) fault = 2;
+            OP_START: if (busy || |insn[8:0]) fault = FAULT_CONFLICT;
+            OP_BIT: case (fn)
+                0: if (busy) fault = FAULT_CONFLICT;
                 1: begin
-                    if (!armed) fault = 4;
+                    if (!armed) fault = FAULT_CELL;
                     stall = !sample_ready;
                 end
                 3: stall = !stream_done;
@@ -148,30 +261,34 @@ module sequencer (
         endcase
         // DISARM on the boundary is the legal way to finish a full last
         // bit. Missing a CELL on any other active boundary is an underrun.
-        if (engine_fault && !(op == 14 && fn == 2)) fault = 4;
-        if (stall && watchdog != 0 && elapsed >= watchdog - 1'b1) fault = 5;
-        retire = running && !stall && fault == 0 && !stop && !cpu_clear && !pause_req;
+        if (engine_fault && !(op == OP_BIT && fn == 2)) fault = FAULT_CELL;
+        if (stall && watchdog != 0 && elapsed >= watchdog - 1'b1) fault = FAULT_WATCHDOG;
+        retire = running && !stall && fault == FAULT_NONE && !stop && !cpu_clear && !pause_req;
         next_pc = pc;
         if (go) next_pc = entry_pc;
         else if (retire) begin
             next_pc = pc + 1'b1;
-            if (op == 0 && insn[11:8] == 5) next_pc = insn[7:0]; // CALL
-            if (op == 0 && insn[11:8] == 6) next_pc = ret_stack[sp[1:0] - 2'd1]; // RET
-            if (op == 8 && conditions[insn[11:8]]) next_pc = insn[7:0];
-            if (op == 9 && regs[fn] != 1) next_pc = insn[7:0];
+            if (op == OP_SYS && insn[11:8] == 5) next_pc = insn[7:0]; // CALL
+            if (op == OP_SYS && insn[11:8] == 6) next_pc = ret_stack[sp[STACK_IDX_W-1:0] - STACK_IDX_W'(1)]; // RET
+            if (op == OP_BR && conditions[insn[11:8]]) next_pc = insn[7:0];
+            if (op == OP_DJNZ && regs[imm_reg] != 1) next_pc = insn[7:0];
         end
         clear_rise = 0;
         clear_fall = 0;
-        if (retire && op == 0 && insn[11:8] == 3) begin
+        if (retire && op == OP_SYS && insn[11:8] == 3) begin
             clear_rise = insn[7:0];
             clear_fall = insn[7:0];
         end
-        if (retire && op == 5) begin
+        if (retire && op == OP_WAIT) begin
             if (insn[11:10] == 2) clear_rise[wait_pin] = 1;
             if (insn[11:10] == 3) clear_fall[wait_pin] = 1;
         end
     end
 
+    // -------------------------------------------------------------------------
+    // Sequential state update and register/stack writeback
+    // Priority: async reset > go/cpu_clear > resume > pause > running > idle
+    // -------------------------------------------------------------------------
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
             paused <= 0;
@@ -194,8 +311,8 @@ module sequencer (
             zero <= 0;
             carry <= 0;
             sp <= 0;
-            for (int i = 0; i < 4; i++) ret_stack[i] <= 0;
-            for (int i = 0; i < 8; i++) regs[i] <= 0;
+            for (int i = 0; i < STACK_DEPTH; i++) ret_stack[i] <= '0;
+            for (int i = 0; i < NUM_REGS; i++) regs[i] <= '0;
         end else if (go || cpu_clear) begin
             running <= go;
             paused <= 0;
@@ -216,9 +333,9 @@ module sequencer (
             parity <= 0;
             zero <= 0;
             carry <= 0;
-            sp <= 0;
-            for (int i = 0; i < 4; i++) ret_stack[i] <= 0;
-            for (int i = 0; i < 8; i++) regs[i] <= 0;
+            sp <= '0;
+            for (int i = 0; i < STACK_DEPTH; i++) ret_stack[i] <= '0;
+            for (int i = 0; i < NUM_REGS; i++) regs[i] <= '0;
         end else if (resume_req) begin
             // The instruction RAM reloads the suspended PC on this edge.
             running <= 1;
@@ -235,9 +352,9 @@ module sequencer (
             if (fault_clear) cause <= 0;
             if (age != '1) age <= age + 1'b1;
             elapsed <= stall ? elapsed + 1'b1 : 0;
-            load_pending <= stall && op == 12;
+            load_pending <= stall && op == OP_MEM;
             delay_left <= 0;
-            if (op == 6 && stall)
+            if (op == OP_DELAY && stall)
                 delay_left <= (delay_left == 0 ? insn[11:0] : delay_left) - 1'b1;
             // Do not restore stale GPIO enables when a stream finishes.
             gpio_oe <= gpio_oe & ~owned;
@@ -257,25 +374,25 @@ module sequencer (
                     stepping <= 0;
                 end
                 case (op)
-                    0: begin
+                    OP_SYS: begin
                         if (insn[11:8] == 2) age <= 1;
                         if (insn[11:8] == 4) message <= insn[7:0];
                         if (insn[11:8] == 5) begin
-                            ret_stack[sp[1:0]] <= pc + 1'b1;
-                            sp <= sp + 3'd1;
+                            ret_stack[sp[STACK_IDX_W-1:0]] <= pc + 1'b1;
+                            sp <= sp + 1'b1;
                         end
-                        if (insn[11:8] == 6) sp <= sp - 3'd1;
+                        if (insn[11:8] == 6) sp <= sp - 1'b1;
                     end
-                    1: regs[fn] <= {7'b0, insn[8:0]};
-                    2, 3: begin
-                        if (op == 3) regs[fn] <= alu[15:0];
-                        zero <= alu[15:0] == 0;
-                        if (op == 3 || fn == 1) carry <= alu[16];
-                        else if (fn == 2 || fn == 6) carry <= ~alu[16];
+                    OP_LDI: regs[imm_reg] <= {{(DATA_W-IMM_W){1'b0}}, insn[IMM_W-1:0]};
+                    OP_ALU, OP_ADDI: begin
+                        if (op == OP_ADDI) regs[imm_reg] <= alu[DATA_W-1:0];
+                        zero <= alu[DATA_W-1:0] == '0;
+                        if (op == OP_ADDI || fn == 1) carry <= alu[DATA_W];
+                        else if (fn == 2 || fn == 6) carry <= ~alu[DATA_W];
                     end
-                    4: begin
-                        for (int i = 0; i < 8; i++) begin
-                            if (dst_sel[i]) begin
+                    OP_GPIO: begin
+                        for (int i = 0; i < NUM_PINS; i++) begin
+                            if (pin_sel[i]) begin
                                 if (pin_write) gpio_oe[i] <= fn != 2;
                                 case (fn)
                                     0: gpio_data[i] <= 0;
@@ -289,24 +406,24 @@ module sequencer (
                         end
                         case (fn)
                             5: begin
-                                regs[src] <= {15'b0, dst_sample};
-                                zero <= !dst_sample;
+                                regs[src] <= {15'b0, pin_sample};
+                                zero <= !pin_sample;
                             end
                             6: begin
                                 tx <= msb_first ? tx << 1 : tx >> 1;
                                 parity <= parity ^ tx_bit;
                             end
                             7: begin
-                                rx <= msb_first ? {rx[14:0], samples[dst]} :
-                                                  {samples[dst], rx[15:1]};
-                                parity <= parity ^ samples[dst];
+                                rx <= msb_first ? {rx[14:0], samples[pin]} :
+                                                  {samples[pin], rx[15:1]};
+                                parity <= parity ^ samples[pin];
                             end
                             default: ; // RELEASE only changes the output enable.
                         endcase
                     end
-                    7: if (age > target_age) late <= 1;
-                    9: regs[fn] <= regs[fn] - 1'b1;
-                    10: case (fn)
+                    OP_AT: if (age > target_age) late <= 1;
+                    OP_DJNZ: regs[imm_reg] <= regs[imm_reg] - 1'b1;
+                    OP_SHIFT: case (fn)
                         0: tx <= dst_value;
                         2: rx <= 0;
                         3: parity <= 0;
@@ -317,24 +434,24 @@ module sequencer (
                         7: ; // Register write is decoded below.
                         default: ; // CRCBIT is handled by the bit engine.
                     endcase
-                    11: if (!insn[11]) regs[insn[10:8]] <= csr_data;
-                    12: if (!insn[11]) regs[insn[10:8]] <= ram_data;
-                    15: regs[fn][15:7] <= insn[8:0];
+                    OP_CSR: if (!insn[11]) regs[mem_reg] <= csr_data;
+                    OP_MEM: if (!insn[11]) regs[mem_reg] <= ram_data;
+                    OP_LHI: regs[imm_reg][DATA_W-1:IMM_W] <= insn[IMM_W-1:0];
                     default: ;
                 endcase
                 // Keep register writes local to each decoded destination.
-                for (int i = 0; i < 8; i++) begin
+                for (int i = 0; i < NUM_REGS; i++) begin
                     if (dst_sel[i]) begin
                         case (op)
-                            2: if (fn != 6) regs[i] <= alu[15:0];
-                            10: case (fn)
+                            OP_ALU: if (fn != 6) regs[i] <= alu[DATA_W-1:0];
+                            OP_SHIFT: case (fn)
                                 1: regs[i] <= rx;
                                 4: regs[i] <= dst_value << 1;
                                 5: regs[i] <= dst_value >> 1;
                                 7: regs[i] <= {15'b0, parity};
                                 default: ;
                             endcase
-                            14: begin
+                            OP_BIT: begin
                                 if (fn == 6) regs[i] <= {15'b0, sample_bit};
                                 if (fn == 7) regs[i] <= {8'b0, run_length};
                             end

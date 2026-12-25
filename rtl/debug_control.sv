@@ -1,28 +1,84 @@
-// Halfword debug aperture. The datapath and debug port share the existing
-// memory and CSR muxes. Host-side errors are returned before data transfer.
-module debug_control (
-    input logic [15:0] address, host_read, reg_data,
-    input logic [7:0] write_data,
-    input logic write_enable, running, paused, stepping, busy, armed, stream_error,
-    input logic [7:0] pc, entry_pc, cause, fault_pc, reset_cause,
-    output logic [15:0] read_data,
-    output logic mapped, writable, blocked,
-    output logic [1:0] host_space,
-    output logic [7:0] host_address,
-    output logic host_write,
-    output logic start_req, pause_req, step_req, fault_clear,
-    output logic [4:0] reset_request,
-    output logic system_reset,
-    output logic [7:0] clear_history
+// =============================================================================
+// File        : debug_control.sv
+// Author      : Aritra Manna
+// Date        : 2026-12-26
+// Module      : debug_control
+// Description : Combinational halfword debug aperture bridging swd_target to
+//               the CPU, register file, SRAMs, and CSR profile banks:
+//               1. Maps control/status registers at 0x0000-0x0030 (CTRL,
+//                  STATUS, PC, ENTRY, FAULT, STEP, RESET, STATE, HISTORY, SYS).
+//               2. Maps the GPR file starting at REGS_BASE (0x0100, 4B stride).
+//               3. Maps IMEM (0x1000), DMEM (0x2000), and CSRs (0x3000) using
+//                  the shared host_space/host_address/host_write bus.
+//               4. Reports mapped, writable, and blocked before data transfer
+//                  so SWD can return FAULT or WAIT ACKs immediately.
+// Clock/Reset : Purely combinational.
+// =============================================================================
+module debug_control #(
+    parameter int DEBUG_ADDR_W = 16,
+    parameter int DATA_W       = 16,
+    parameter int BYTE_W       = 8,
+    parameter int ADDR_W       = 8,
+    parameter int SPACE_W      = 2,
+    parameter int CAUSE_W      = 8,
+    parameter int NUM_RESETS   = 5,
+    parameter int NUM_REGS     = 16,
+    parameter int REGS_BASE    = 32'h0000_0100,
+    parameter int PROFILE_END  = 160
+) (
+    input  logic [DEBUG_ADDR_W-1:0] address,
+    input  logic [DATA_W-1:0]       host_read,
+    input  logic [DATA_W-1:0]       reg_data,
+    input  logic [BYTE_W-1:0]       write_data,
+    input  logic                    write_enable,
+    input  logic                    running,
+    input  logic                    paused,
+    input  logic                    stepping,
+    input  logic                    busy,
+    input  logic                    armed,
+    input  logic                    stream_error,
+    input  logic [ADDR_W-1:0]       pc,
+    input  logic [ADDR_W-1:0]       entry_pc,
+    input  logic [ADDR_W-1:0]       fault_pc,
+    input  logic [CAUSE_W-1:0]      cause,
+    input  logic [CAUSE_W-1:0]      reset_cause,
+    output logic [DATA_W-1:0]       read_data,
+    output logic                    mapped,
+    output logic                    writable,
+    output logic                    blocked,
+    output logic [SPACE_W-1:0]      host_space,
+    output logic [ADDR_W-1:0]       host_address,
+    output logic                    host_write,
+    output logic                    start_req,
+    output logic                    pause_req,
+    output logic                    step_req,
+    output logic                    fault_clear,
+    output logic [NUM_RESETS-1:0]   reset_request,
+    output logic                    system_reset,
+    output logic [CAUSE_W-1:0]      clear_history
 );
-    wire ctrl = write_enable && address == 0;
-    wire entry = address == 12;
-    wire imem = address[15:9] == 7'h08;
-    wire dmem = address[15:9] == 7'h10;
-    wire csrs = address[15:9] == 7'h18 && address[8:1] < 160;
-    wire register_file = address[15:5] == 11'h008 && address[1:0] == 0;
-    wire memory_access = imem || dmem || csrs;
-    wire waiting = !running || stepping;
+    localparam int REGS_SPAN = NUM_REGS * 4;
+
+    logic ctrl;
+    logic entry;
+    logic imem;
+    logic dmem;
+    logic csrs;
+    logic register_file;
+    logic memory_access;
+    logic waiting;
+
+    assign ctrl = write_enable && address == 0;
+    assign entry = address == 12;
+    assign imem = address[DEBUG_ADDR_W-1:ADDR_W+1] == 7'h08;
+    assign dmem = address[DEBUG_ADDR_W-1:ADDR_W+1] == 7'h10;
+    assign csrs = address[DEBUG_ADDR_W-1:ADDR_W+1] == 7'h18 &&
+                  address[ADDR_W:1] < ADDR_W'(PROFILE_END);
+    assign register_file = (address >= DEBUG_ADDR_W'(REGS_BASE)) &&
+                           (address < DEBUG_ADDR_W'(REGS_BASE + REGS_SPAN)) &&
+                           (address[1:0] == 2'b00);
+    assign memory_access = imem || dmem || csrs;
+    assign waiting = !running || stepping;
 
     assign host_space = imem ? 0 : dmem ? 1 : 2;
     assign host_address = entry ? 0 : address[8:1];

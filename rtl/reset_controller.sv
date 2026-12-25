@@ -1,14 +1,41 @@
-// Only external reset or deselection resets the debug transport. All
-// functional clears are one-core-clock strobes, synchronous to clk.
-module reset_controller (
-    input logic clk, rst_n, ena, system_reset,
-    input logic [4:0] reset_request,
-    input logic [7:0] clear_history,
-    output logic reset_n, cpu_clear, bit_clear, tx_clear, rx_clear, pin_clear,
-    output logic [7:0] reset_cause
+// =============================================================================
+// File        : reset_controller.sv
+// Author      : Aritra Manna
+// Date        : 2026-12-26
+// Module      : reset_controller
+// Description : Reset synchronizer and domain clear generator:
+//               1. Combines external rst_n and Tiny Tapeout ena into an
+//                  async-assert, sync-release active-low reset_n.
+//               2. Decodes system_reset and per-block reset_request[4:0] into
+//                  one-cycle synchronous clear strobes (CPU, bit, TX, RX, GPIO).
+//               3. Maintains a sticky reset_cause register (bit 7 = external
+//                  reset, bit 6 = system reset, bits 4:0 = block resets).
+//                  New reset requests take precedence over W1C clears.
+// Clock/Reset : clk; async assert / sync release from (rst_n && ena).
+// Notes       : Only external reset or deselection resets the SWD transport.
+// =============================================================================
+module reset_controller #(
+    parameter int NUM_RESETS = 5,
+    parameter int CAUSE_W    = 8
+) (
+    input  logic                  clk,
+    input  logic                  rst_n,
+    input  logic                  ena,
+    input  logic                  system_reset,
+    input  logic [NUM_RESETS-1:0] reset_request,
+    input  logic [CAUSE_W-1:0]    clear_history,
+    output logic                  reset_n,
+    output logic                  cpu_clear,
+    output logic                  bit_clear,
+    output logic                  tx_clear,
+    output logic                  rx_clear,
+    output logic                  pin_clear,
+    output logic [CAUSE_W-1:0]    reset_cause
 );
     logic reset_meta;
-    wire async_n = rst_n && ena;
+    logic async_n;
+
+    assign async_n = rst_n && ena;
     always_ff @(posedge clk or negedge async_n) begin
         if (!async_n) begin
             reset_meta <= 0;

@@ -1,55 +1,104 @@
-// Synchronous digital receiver. For Manchester the two half-cell samples
-// must disagree. NRZI keeps the last line level across stuffed bits.
-// Length and prefix counts are logical bits, excluding an optional delimiter.
-module stream_rx (
-    input logic clk, reset_n, running, go, start, freeze, clear,
+// =============================================================================
+// File        : stream_rx.sv
+// Author      : Aritra Manna
+// Date        : 2026-12-26
+// Module      : stream_rx
+// Description : Autonomous pin-to-RAM deserializer for packet-oriented links:
+//               1. Supports NRZ, NRZI, and Manchester decoding with bounded
+//                  one-clock-per-cell phase tracking on incoming transitions.
+//               2. Waits for the configured trigger (immediate, falling edge,
+//                  or valid pin) and optional delimiter prefix before locking.
+//               3. Strips stuffed bits, verifies running CRC via crc_step()
+//                  against the expected residue, and flags coding/length errors.
+//               4. Packs decoded logical bits into 16-bit words in packet RAM
+//                  and optionally checks USB-style SE0/J end-of-packet symbols.
+// Clock/Reset : clk, active-low async reset_n; synchronous clear/freeze.
+// =============================================================================
+module stream_rx #(
+    parameter int DATA_W        = 16,
+    parameter int ADDR_W        = 8,
+    parameter int NUM_PINS      = 8,
+    parameter int CRC_W         = 32,
+    parameter int PROFILE_WORDS = 32
+) (
+    input  logic                            clk,
+    input  logic                            reset_n,
+    input  logic                            running,
+    input  logic                            go,
+    input  logic                            start,
+    input  logic                            freeze,
+    input  logic                            clear,
     /* verilator lint_off UNUSEDSIGNAL */
-    input asic_pkg::profile_t cfg,
+    input  logic [PROFILE_WORDS*DATA_W-1:0] cfg,
     /* verilator lint_on UNUSEDSIGNAL */
-    input logic [7:0] samples,
-    output logic busy, done, error, ram_write,
-    output logic [7:0] ram_address,
-    output logic [15:0] ram_word, first_word, second_word, length, since_eop,
-    output logic [31:0] crc
+    input  logic [NUM_PINS-1:0]             samples,
+    output logic                            busy,
+    output logic                            done,
+    output logic                            error,
+    output logic                            ram_write,
+    output logic [ADDR_W-1:0]               ram_address,
+    output logic [DATA_W-1:0]               ram_word,
+    output logic [DATA_W-1:0]               first_word,
+    output logic [DATA_W-1:0]               second_word,
+    output logic [DATA_W-1:0]               length,
+    output logic [DATA_W-1:0]               since_eop,
+    output logic [CRC_W-1:0]                crc
 );
-    typedef enum logic [2:0] {IDLE, ARM_RX, RECEIVE, END_ZERO, END_J} state_t;
-    state_t state;
+    import asic_pkg::*;
+    rx_state_t state;
     logic [15:0] phase, index, shift_word, elapsed_cells, period;
     logic [14:0] history;
     logic [7:0] count;
     logic [4:0] history_count;
     logic previous, prior_level, first_half, last_bit, pending, locked;
-    wire [1:0] coding = cfg[(2*16) +: 16][1:0];
-    wire line = samples[cfg[(1*16) +: 16][6:4]];
-    wire partner = samples[cfg[(1*16) +: 16][6:4] ^ 3'd1];
-    wire valid_in = samples[cfg[(1*16) +: 16][10:8]];
-    wire trigger = cfg[(24*16) +: 16] == 0 || (cfg[(24*16) +: 16] == 1 && previous && !line) ||
-                   (cfg[(24*16) +: 16] == 2 && valid_in);
-    wire [15:0] midpoint = cfg[(4*16) +: 16] >> 1;
-    wire [15:0] quarter = cfg[(4*16) +: 16] >> 2;
-    wire sample_now = phase == (coding == 2 ? midpoint + quarter : cfg[(5*16) +: 16]);
-    wire decoded = coding == 1 ? line == prior_level : line;
-    wire [7:0] next_count = decoded == last_bit ? count + 1'b1 : 8'd1;
-    wire [15:0] next_history = {decoded, history};
-    wire [3:0] position = cfg[(3*16) +: 16][0] ? ~index[3:0] : index[3:0];
-    wire [5:0] width = cfg[(12*16) +: 16][5:0];
-    wire [31:0] next_crc = asic_pkg::crc_step(crc, {cfg[(14*16) +: 16], cfg[(13*16) +: 16]}, width, cfg[(12*16) +: 16][6], decoded);
-    wire [16:0] end_address = {5'b0, cfg[(8*16) +: 16][7:0], 4'b0} + {1'b0, cfg[(9*16) +: 16]};
-    wire invalid = cfg[(4*16) +: 16] < 4 || cfg[(9*16) +: 16] == 0 || end_address > 4096 ||
-                   cfg[(5*16) +: 16] >= cfg[(4*16) +: 16] || coding == 3 || cfg[(23*16) +: 16] > 16 ||
-                   (cfg[(19*16) +: 16][0] && (width == 0 || width > 32));
+    logic [1:0] coding;
+    logic line;
+    logic partner;
+    logic valid_in;
+    logic trigger;
+    logic [15:0] midpoint;
+    logic [15:0] quarter;
+    logic sample_now;
+    logic decoded;
+    logic [7:0] next_count;
+    logic [15:0] next_history;
+    logic [3:0] position;
+    logic [5:0] width;
+    logic [31:0] next_crc;
+    logic [16:0] end_address;
+    logic invalid;
     logic [15:0] assembled;
+
+    assign coding = cfg[(PROF_CODE*DATA_W) +: 16][1:0];
+    assign line = samples[cfg[(PROF_PINS*DATA_W) +: 16][6:4]];
+    assign partner = samples[cfg[(PROF_PINS*DATA_W) +: 16][6:4] ^ 3'd1];
+    assign valid_in = samples[cfg[(PROF_PINS*DATA_W) +: 16][10:8]];
+    assign trigger = cfg[(PROF_TRIGGER*DATA_W) +: 16] == 0 || (cfg[(PROF_TRIGGER*DATA_W) +: 16] == 1 && previous && !line) ||
+                     (cfg[(PROF_TRIGGER*DATA_W) +: 16] == 2 && valid_in);
+    assign midpoint = cfg[(PROF_PERIOD*DATA_W) +: 16] >> 1;
+    assign quarter = cfg[(PROF_PERIOD*DATA_W) +: 16] >> 2;
+    assign sample_now = phase == (coding == 2 ? midpoint + quarter : cfg[(PROF_SAMPLE*DATA_W) +: 16]);
+    assign decoded = coding == 1 ? line == prior_level : line;
+    assign next_count = decoded == last_bit ? count + 1'b1 : 8'd1;
+    assign next_history = {decoded, history};
+    assign position = cfg[(PROF_ORDER*DATA_W) +: 16][0] ? ~index[3:0] : index[3:0];
+    assign width = cfg[(PROF_CRC*DATA_W) +: 16][5:0];
+    assign next_crc = crc_step(crc, {cfg[(PROF_POLY_HI*DATA_W) +: 16], cfg[(PROF_POLY_LO*DATA_W) +: 16]}, width, cfg[(PROF_CRC*DATA_W) +: 16][6], decoded);
+    assign end_address = {5'b0, cfg[(PROF_BASE*DATA_W) +: 16][7:0], 4'b0} + {1'b0, cfg[(PROF_SIZE*DATA_W) +: 16]};
+    assign invalid = cfg[(PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(PROF_SIZE*DATA_W) +: 16] == 0 || end_address > 4096 ||
+                     cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || coding == 3 || cfg[(PROF_PREFIX*DATA_W) +: 16] > 16 ||
+                     (cfg[(PROF_CHECK*DATA_W) +: 16][0] && (width == 0 || width > 32));
+    assign busy = state != RX_IDLE;
+    assign length = (index + 7) >> 3;
+
     always_comb begin
         assembled = shift_word;
         assembled[position] = decoded;
     end
 
-    assign busy = state != IDLE;
-    assign length = (index + 7) >> 3;
-
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            state <= IDLE;
+            state <= RX_IDLE;
             previous <= 1;
             done <= 0;
             error <= 0;
@@ -75,7 +124,7 @@ module stream_rx (
             since_eop <= '1;
         end else if (clear) begin
             // Abort a live request with completion so JOIN can make progress.
-            state <= IDLE;
+            state <= RX_IDLE;
             done <= !go && (busy || start);
             error <= !go && (busy || start);
             crc <= 0;
@@ -91,7 +140,7 @@ module stream_rx (
             ram_write <= 0;
             if (since_eop != '1) since_eop <= since_eop + 1'b1;
             if (!running || go) begin
-                state <= IDLE;
+                state <= RX_IDLE;
                 if (go) begin
                     done <= 0;
                     error <= 0;
@@ -99,7 +148,7 @@ module stream_rx (
                     index <= 0;
                 end
             end else if (start) begin
-                state <= ARM_RX;
+                state <= RX_ARM_RX;
                 done <= 0;
                 error <= 0;
                 prior_level <= 1;
@@ -112,97 +161,97 @@ module stream_rx (
                 elapsed_cells <= 0;
                 first_word <= 0;
                 second_word <= 0;
-            end else if (state == ARM_RX) begin
-                locked <= cfg[(23*16) +: 16] == 0;
-                crc <= {cfg[(16*16) +: 16], cfg[(15*16) +: 16]};
+            end else if (state == RX_ARM_RX) begin
+                locked <= cfg[(PROF_PREFIX*DATA_W) +: 16] == 0;
+                crc <= {cfg[(PROF_SEED_HI*DATA_W) +: 16], cfg[(PROF_SEED_LO*DATA_W) +: 16]};
                 if (invalid) begin
-                    state <= IDLE;
+                    state <= RX_IDLE;
                     done <= 1;
                     error <= 1;
                 end else if (trigger) begin
-                    state <= RECEIVE;
+                    state <= RX_RECEIVE;
                     phase <= 1;
-                    period <= cfg[(4*16) +: 16];
+                    period <= cfg[(PROF_PERIOD*DATA_W) +: 16];
                 end
-            end else if (state == RECEIVE) begin
+            end else if (state == RX_RECEIVE) begin
                 phase <= phase + 1'b1;
                 // Bound correction to one clock per cell. Manchester tracks
                 // mandatory midpoints, NRZI tracks data transitions.
-                if (cfg[(6*16) +: 16] != 0 && line != previous) begin
+                if (cfg[(PROF_CORRECT*DATA_W) +: 16] != 0 && line != previous) begin
                     if (coding == 2) begin
-                        if (phase == midpoint - 1'b1) period <= cfg[(4*16) +: 16] - 1'b1;
-                        if (phase == midpoint + 1'b1) period <= cfg[(4*16) +: 16] + 1'b1;
-                    end else if (phase == 1) period <= cfg[(4*16) +: 16] + 1'b1;
+                        if (phase == midpoint - 1'b1) period <= cfg[(PROF_PERIOD*DATA_W) +: 16] - 1'b1;
+                        if (phase == midpoint + 1'b1) period <= cfg[(PROF_PERIOD*DATA_W) +: 16] + 1'b1;
+                    end else if (phase == 1) period <= cfg[(PROF_PERIOD*DATA_W) +: 16] + 1'b1;
                 end
                 if (phase + 1'b1 >= period) begin
-                    phase <= (coding == 1 && cfg[(6*16) +: 16] != 0 && line != previous) ? 1 : 0;
-                    period <= cfg[(4*16) +: 16];
+                    phase <= (coding == 1 && cfg[(PROF_CORRECT*DATA_W) +: 16] != 0 && line != previous) ? 1 : 0;
+                    period <= cfg[(PROF_PERIOD*DATA_W) +: 16];
                     elapsed_cells <= elapsed_cells + 1'b1;
-                    if (index == cfg[(9*16) +: 16] && !pending) begin
-                        if (cfg[(25*16) +: 16][0]) state <= END_ZERO;
+                    if (index == cfg[(PROF_SIZE*DATA_W) +: 16] && !pending) begin
+                        if (cfg[(PROF_TAIL*DATA_W) +: 16][0]) state <= RX_END_ZERO;
                         else begin
-                            state <= IDLE;
+                            state <= RX_IDLE;
                             done <= 1;
                             since_eop <= 0;
                         end
-                    end else if (cfg[(31*16) +: 16] != 0 && elapsed_cells + 1'b1 >= cfg[(31*16) +: 16]) begin
+                    end else if (cfg[(PROF_LIMIT*DATA_W) +: 16] != 0 && elapsed_cells + 1'b1 >= cfg[(PROF_LIMIT*DATA_W) +: 16]) begin
                         error <= 1;
                         done <= 1;
-                        state <= IDLE;
+                        state <= RX_IDLE;
                     end
                 end
                 if (phase == quarter) first_half <= line;
                 if (sample_now) begin
                     if ((coding == 2 && first_half == line) ||
-                        (cfg[(2*16) +: 16][2] && line == partner))
+                        (cfg[(PROF_CODE*DATA_W) +: 16][2] && line == partner))
                         error <= 1;
                     prior_level <= line;
                     last_bit <= decoded;
                     count <= next_count;
-                    pending <= cfg[(11*16) +: 16][7:0] != 0 && next_count == cfg[(11*16) +: 16][7:0] &&
-                               (cfg[(11*16) +: 16][8] || decoded);
+                    pending <= cfg[(PROF_STUFF*DATA_W) +: 16][7:0] != 0 && next_count == cfg[(PROF_STUFF*DATA_W) +: 16][7:0] &&
+                               (cfg[(PROF_STUFF*DATA_W) +: 16][8] || decoded);
                     if (pending) begin
                         if (decoded == last_bit) error <= 1;
                     end else if (!locked) begin
                         // Delimiters are aligned to the top of the history word.
                         history <= next_history[15:1];
                         if (history_count < 16) history_count <= history_count + 1'b1;
-                        if ({11'b0, history_count} + 1 >= cfg[(23*16) +: 16] &&
-                            (next_history >> (16 - cfg[(23*16) +: 16])) == cfg[(22*16) +: 16])
+                        if ({11'b0, history_count} + 1 >= cfg[(PROF_PREFIX*DATA_W) +: 16] &&
+                            (next_history >> (16 - cfg[(PROF_PREFIX*DATA_W) +: 16])) == cfg[(PROF_DELIMITER*DATA_W) +: 16])
                             locked <= 1;
-                    end else if (index < cfg[(9*16) +: 16]) begin
+                    end else if (index < cfg[(PROF_SIZE*DATA_W) +: 16]) begin
                         index <= index + 1'b1;
                         shift_word <= assembled;
                         if (index < 16) first_word <= assembled;
                         else if (index < 32) second_word <= assembled;
-                        if (&index[3:0] || index + 1'b1 == cfg[(9*16) +: 16]) begin
+                        if (&index[3:0] || index + 1'b1 == cfg[(PROF_SIZE*DATA_W) +: 16]) begin
                             ram_word <= assembled;
-                            ram_address <= cfg[(8*16) +: 16][7:0] + index[11:4];
+                            ram_address <= cfg[(PROF_BASE*DATA_W) +: 16][7:0] + index[11:4];
                             ram_write <= 1;
                             shift_word <= 0;
                         end
-                        if (cfg[(19*16) +: 16][0] && index >= cfg[(10*16) +: 16]) begin
+                        if (cfg[(PROF_CHECK*DATA_W) +: 16][0] && index >= cfg[(PROF_SKIP*DATA_W) +: 16]) begin
                             crc <= next_crc;
-                            if (index + 1'b1 == cfg[(9*16) +: 16] && next_crc != {cfg[(21*16) +: 16], cfg[(20*16) +: 16]})
+                            if (index + 1'b1 == cfg[(PROF_SIZE*DATA_W) +: 16] && next_crc != {cfg[(PROF_RESIDUE_HI*DATA_W) +: 16], cfg[(PROF_RESIDUE_LO*DATA_W) +: 16]})
                                 error <= 1;
                         end
                     end
                 end
-            end else if (state == END_ZERO) begin
+            end else if (state == RX_END_ZERO) begin
                 // USB-style SE0 for two cells followed by one idle J cell.
                 phase <= phase + 1'b1;
-                if (phase == midpoint || phase == cfg[(4*16) +: 16] + midpoint)
+                if (phase == midpoint || phase == cfg[(PROF_PERIOD*DATA_W) +: 16] + midpoint)
                     if (line || partner) error <= 1;
-                if (phase + 1'b1 == cfg[(4*16) +: 16] * 2) begin
+                if (phase + 1'b1 == cfg[(PROF_PERIOD*DATA_W) +: 16] * 2) begin
                     phase <= 0;
                     since_eop <= 0;
-                    state <= END_J;
+                    state <= RX_END_J;
                 end
-            end else if (state == END_J) begin
+            end else if (state == RX_END_J) begin
                 phase <= phase + 1'b1;
                 if (phase == midpoint && (!line || partner)) error <= 1;
-                if (phase + 1'b1 == cfg[(4*16) +: 16]) begin
-                    state <= IDLE;
+                if (phase + 1'b1 == cfg[(PROF_PERIOD*DATA_W) +: 16]) begin
+                    state <= RX_IDLE;
                     done <= 1;
                 end
             end

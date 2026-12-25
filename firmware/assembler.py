@@ -1,7 +1,7 @@
 """Small two-pass assembler for the proposed 16-bit ISA.
 
 Python is the macro language. A program is a list of instruction strings,
-with a label on a line by itself. Registers and pins are numbered 0 to 7.
+with a label on a line by itself. Registers are numbered 0 to 15 and pins 0 to 7.
 """
 
 SYSTEM = "HALT NOP MARK CLR SIGNAL CALL RET".split()
@@ -21,7 +21,7 @@ def field(value, width):
 def reg(text):
     if not text.startswith("R"):
         raise ValueError(text)
-    return field(int(text[1:]), 3)
+    return field(int(text[1:]), 4)
 
 
 def encode(line, labels):
@@ -41,12 +41,12 @@ def encode(line, labels):
     if op in ("LDI", "LHI", "ADDI"):
         value = int(args[1], 0)
         if op == "ADDI":
-            field(value + 256, 9)
-            value &= 511
+            field(value + 128, 8)
+            value &= 255
         base = {"LDI": 0x1000, "ADDI": 0x3000, "LHI": 0xF000}[op]
-        return base | reg(args[0]) << 9 | field(value, 9)
+        return base | reg(args[0]) << 8 | field(value, 8)
     if op in ALU:
-        return 0x2000 | ALU.index(op) << 9 | reg(args[0]) << 6 | reg(args[1]) << 3
+        return 0x2000 | ALU.index(op) << 9 | reg(args[0]) << 5 | reg(args[1]) << 1
     if op in GPIO or op == "WAIT":
         pin = args[-1] if op == "WAIT" else args[0]
         if not pin.startswith("P"):
@@ -56,7 +56,7 @@ def encode(line, labels):
             mode = ["LO", "HI", "RISE", "FALL"].index(args[0])
             return 0x5000 | mode << 10 | pin_id << 7
         source = reg(args[1]) if op in ("PUT", "GET") else 0
-        return 0x4000 | GPIO.index(op) << 9 | pin_id << 6 | source << 3
+        return 0x4000 | GPIO.index(op) << 9 | pin_id << 6 | source << 2
     if op in ("DELAY", "AT"):
         ticks = number(0, 12)
         if not ticks and op == "DELAY":
@@ -65,18 +65,18 @@ def encode(line, labels):
     if op == "BR":
         return 0x8000 | CONDITIONS.index(args[0]) << 8 | labels[args[1]]
     if op == "DJNZ":
-        return 0x9000 | reg(args[0]) << 9 | labels[args[1]]
+        return 0x9000 | reg(args[0]) << 8 | labels[args[1]]
     if op in SHIFT:
-        return 0xA000 | SHIFT.index(op) << 9 | (reg(args[0]) << 6 if args else 0)
+        return 0xA000 | SHIFT.index(op) << 9 | (reg(args[0]) << 5 if args else 0)
     if op in ("CSRR", "CSRW"):
-        return (0xB800 if op == "CSRW" else 0xB000) | reg(args[0]) << 8 | number(1, 8)
+        return (0xB800 if op == "CSRW" else 0xB000) | reg(args[0]) << 7 | number(1, 7)
     if op in ("LD", "ST"):
-        return ((0xC800 if op == "ST" else 0xC000) | reg(args[0]) << 8
-                | reg(args[1]) << 5 | number(2, 5))
+        return ((0xC800 if op == "ST" else 0xC000) | reg(args[0]) << 7
+                | reg(args[1]) << 3 | number(2, 3))
     if op == "START":
         return 0xD000 | ["TX", "RX"].index(args[0]) << 11 | number(1, 2) << 9
     if op in BIT:
-        operand = number(0, 2) if op == "ARM" else (reg(args[0]) << 6 if args else 0)
+        operand = number(0, 2) if op == "ARM" else (reg(args[0]) << 5 if args else 0)
         return 0xE000 | BIT.index(op) << 9 | operand
     raise ValueError(line)
 
@@ -102,9 +102,9 @@ def assemble(lines, base=0):
 
 def constant(register, value):
     field(value, 16)
-    if value < 512:
+    if value < 256:
         return [f"LDI {register},{value}"]
-    return [f"LDI {register},{value & 127}", f"LHI {register},{value >> 7}"]
+    return [f"LDI {register},{value & 255}", f"LHI {register},{value >> 8}"]
 
 
 def delay(clocks):

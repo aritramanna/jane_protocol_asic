@@ -1,14 +1,31 @@
-// All stimulus changes on falling edges. The monitor samples after the DUT's
-// rising-edge updates, so cycle numbers are independent of simulator ordering.
+// =============================================================================
+// File        : bus_if.sv
+// Author      : Aritra Manna
+// Date        : 2026-12-26
+// Interface   : bus_if
+// Description : Bus functional model (BFM) interface for protocol_asic:
+//               1. Drives all stimulus on falling clock edges; monitor samples
+//                  after rising-edge DUT updates for simulator independence.
+//               2. Provides reset_bus() and Mode-0 SPI transfer() tasks.
+//               3. Provides SWD line_reset(), swd_clock(), and swd_transfer()
+//                  tasks with explicit SWDIO turnaround ownership checking.
+//               4. Exposes observation = {reply[2:1], oe, data & oe} for
+//                  cycle-accurate scoreboard comparisons.
+// =============================================================================
 interface bus_if(input logic clk);
-    logic rst_n = 0;
-    logic [7:0] host = 8'h04;
-    logic [7:0] reply;
-    logic [7:0] external_levels = '1;
-    logic [7:0] data, oe;
-    wire [7:0] pads = (external_levels & ~oe) | (data & oe);
-    wire [17:0] observation = {reply[2:1], oe, data & oe};
+    logic        rst_n = 0;
+    logic [7:0]  host = 8'h04;
+    logic [7:0]  reply;
+    logic [7:0]  external_levels = '1;
+    logic [7:0]  data;
+    logic [7:0]  oe;
+    logic [7:0]  pads;
+    logic [17:0] observation;
 
+    assign pads        = (external_levels & ~oe) | (data & oe);
+    assign observation = {reply[2:1], oe, data & oe};
+
+    // Assert active-low reset for 5 cycles, release, and settle 5 cycles
     task automatic reset_bus();
         rst_n = 0;
         host = 4;
@@ -47,6 +64,7 @@ interface bus_if(input logic clk);
         host[3] = 0;
     endtask
 
+    // Execute a 50-bit high + 3-bit low SWD line reset sequence
     task automatic line_reset();
         bit unused;
         host[4] = 1;
@@ -54,6 +72,7 @@ interface bus_if(input logic clk);
         repeat (3) swd_clock(0, 0, unused);
     endtask
 
+    // Execute one full SWD request/response frame (header, turnaround, ACK, data, parity)
     task automatic swd_transfer(input logic [8:0] command, input logic [31:0] payload,
                                 output logic [2:0] ack, output logic [31:0] word);
         bit sample;

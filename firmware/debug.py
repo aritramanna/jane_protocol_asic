@@ -139,12 +139,12 @@ def debug(s):
     d.read(HISTORY, 0x80)
 
     d = DebugPort(s, "debug_registers")
-    d.load([f"LDI R{i},{i*17+5}" for i in range(8)] + ["HALT"])
+    d.load([f"LDI R{i},{i*13+5}" for i in range(16)] + ["HALT"])
     d.write(CTRL, 0)
-    for i in range(8):
-        d.read(REGS + i*4, i*17+5)
+    for i in range(16):
+        d.read(REGS + i*4, i*13+5)
     d.write(RESET, 1)
-    for i in range(8):
+    for i in range(16):
         d.read(REGS + i*4, 0)
 
     d = DebugPort(s, "debug_fault")
@@ -225,7 +225,7 @@ def debug(s):
     d.read(ENTRY, 0)
     d.read(PC, 0)
     d.read(HISTORY, 0xc1)
-    d.read(IMEM + 16, 0x140b)
+    d.read(IMEM + 16, 0x120b)
 
     # A target-mode SWD upload launches a GPIO program. Wait for the
     # external trigger so the host can finish its serial transaction.
@@ -239,3 +239,30 @@ def debug(s):
         s.pins(60, 1, level, drive=0)
     s.idle()
     d.read(STATUS, 6)
+
+    # Exercise high registers (R8-R15) across LDI/LHI, ADDI, ALU, DJNZ, LD/ST.
+    d = DebugPort(s, "debug_high_regs_ops")
+    d.load([
+        "LDI R8,0x34",      # R8 = 0x0034
+        "LHI R8,0x12",      # R8 = 0x1234
+        "LDI R9,0x00",      # R9 = 0 (base ptr)
+        "ST R8,R9,3",       # DMEM[3] = 0x1234
+        "LD R10,R9,3",      # R10 = 0x1234
+        "LDI R11,0x05",
+        "ADD R10,R11",      # R10 = 0x1239
+        "LDI R12,0x03",     # loop count = 3
+        "LDI R13,0x00",
+        "loop:",
+        "ADDI R13,10",      # R13 += 10 (x3 -> 30)
+        "DJNZ R12,loop",
+        "LDI R14,0x01",
+        "LDI R15,0xff",
+        "XOR R15,R14",      # R15 = 0x00fe
+        "HALT",
+    ])
+    d.write(CTRL, 0)
+    d.read(REGS + 8*4, 0x1234)
+    d.read(REGS + 10*4, 0x1239)
+    d.read(REGS + 13*4, 30)
+    d.read(REGS + 15*4, 0x00fe)
+    d.read(DMEM + 6, 0x1234)
