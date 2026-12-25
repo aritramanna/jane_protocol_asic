@@ -90,6 +90,32 @@ def debug(s):
     d.read(STATUS, 1)
     d.read(REGS + 8, 4)
 
+    # Single-step via SWD across CALL -> helper -> RET to verify pause/resume
+    # preserves the hardware return stack (ret_stack and sp).
+    d = DebugPort(s, "debug_step_call_ret")
+    d.load([
+        "LDI R1,5",         # 10
+        "CALL add_two",     # 11 -> 15 (pushes 12)
+        "ADDI R1,10",       # 12 (R1: 7 -> 17)
+        "SIGNAL 0x77",      # 13
+        "HALT",             # 14
+        "add_two:",
+        "ADDI R1,2",        # 15 (R1: 5 -> 7)
+        "RET",              # 16 -> 12
+    ], base=10)
+    d.write(ENTRY, 10)
+    d.write(CTRL, 3)        # start paused at entry_pc=10
+    d.read(PC, 10)
+    for expected_pc in [11, 15, 16, 12, 13]:
+        d.write(STEP, 1)
+        d.read(PC, expected_pc)
+        d.read(STATUS, 38)  # suspended, waiting, halted
+    d.read(REGS + 4, 17)    # R1 = 5 + 2 + 10
+    d.write(CTRL, 0)        # run HALT
+    d.read(PC, 14)
+    d.read(STATUS, 6)
+    d.read(CSR + 2*11, 0x77)  # SIGNAL byte (byte-addressed CSR)
+
     d = DebugPort(s, "debug_pause")
     d.load(["LDI R0,17", "HIGH P0", "WAIT HI,P1", "ADDI R0,1", "HALT"])
     s.pins(4, drive=0, running=False)

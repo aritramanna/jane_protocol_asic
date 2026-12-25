@@ -212,3 +212,174 @@ def control(s):
     s.idle(event=True)
     s.status(cause=6)
 
+    # 1) RET with non-zero low byte (0x0601) must fault with FAULT_ILLEGAL (1).
+    s.start("ret_bad_operand", ["HALT"])
+    s.write(0, 0, 0x0601)
+    s.write(3, 0, 1)
+    s.pins(5, mask=0)
+    s.idle(event=True)
+    s.status(cause=1)
+
+    # 2) UART multi-byte message using one reusable tx_byte subroutine.
+    #    Sends 0x4F ('O'), 0x4B ('K'), 0x0A ('\n') at 60 clocks/bit, 8N1.
+    #    Uses exact cycle check on all 3 frames (start=0, 8 data bits, stop=1).
+    s.start("uart_tx_subroutine", [
+        "HIGH P0",          # 0
+        "LDI R0,0x4f",      # 1 ('O')
+        "CALL tx_byte",     # 2
+        "LDI R0,0x4b",      # 3 ('K')
+        "CALL tx_byte",     # 4
+        "LDI R0,0x0a",      # 5 ('\n')
+        "CALL tx_byte",     # 6
+        "HALT",             # 7
+        "tx_byte:",
+        "TXLOAD R0",        # 8
+        "LDI R2,8",         # 9
+        "LOW P0",           # 10 (start)
+        "DELAY 59",         # 11
+        "bit:",
+        "OUT P0",           # 12
+        "DELAY 58",         # 13
+        "DJNZ R2,bit",      # 14 (1+58+1 = 60 clks/bit)
+        "HIGH P0",          # 15 (stop)
+        "DELAY 58",         # 16
+        "RET",              # 17
+    ])
+    s.pins(1, 1, 1)         # HIGH P0 + LDI 'O'
+    for idx, byte in enumerate((0x4F, 0x4B, 0x0A)):
+        # CALL(1) + TXLOAD(1) + LDI(1) + LOW(1)
+        s.pins(4, 1, 1)
+        # Start bit: 60 clks
+        s.pins(60, 1, 0)
+        # 8 data bits LSB-first: 60 clks each
+        for b in range(8):
+            s.pins(60, 1, (byte >> b) & 1)
+        # Stop bit: 60 clks (DELAY 58 + RET(1) + next LDI/HALT(1))
+        s.pins(60, 1, 1)
+    s.idle()
+    s.status()
+
+    # 3) SPI Mode 0 multi-byte transfer calling one reusable spi_byte helper twice.
+    #    Keeps the tight 12-clk/bit inner loop flat inside spi_byte.
+    #    P0=SCK, P1=MOSI, P2=MISO, P3=CS_n.
+    s.start("spi_xfer_subroutine", [
+        "LOW P0",           # 0
+        "LOW P3",           # 1 (assert CS_n)
+        "LDI R0,0xa5",      # 2
+        "CALL spi_byte",    # 3
+        "LDI R0,0x3c",      # 4
+        "CALL spi_byte",    # 5
+        "HIGH P3",          # 6 (deassert CS_n)
+        "HALT",             # 7
+        "spi_byte:",
+        "TXLOAD R0",        # 8
+        "LDI R2,8",         # 9
+        "OUT P1",           # 10 (preload MSB/LSB; LSB-first default)
+        "DELAY 4",          # 11
+        "sclk:",
+        "HIGH P0",          # 12 (sample rising)
+        "NOP",              # 13
+        "IN P2",            # 14
+        "DELAY 3",          # 15
+        "LOW P0",           # 16 (launch falling)
+        "OUT P1",           # 17
+        "DELAY 3",          # 18
+        "DJNZ R2,sclk",     # 19
+        "RET",              # 20
+    ])
+    # First verify setup + clean completion and CS assertion/deassertion.
+    s.pins(1, 0x01, 0x00)   # LOW P0 + LOW P3
+    s.pins(1, 0x09, 0x00)   # LDI 0xa5
+    for idx, byte in enumerate((0xA5, 0x3C)):
+        # idx 0: LDI(1)+CALL(1)+TXLOAD(1)+LDI(1) = 4 clks
+        # idx 1: RET(1)+LDI(1)+CALL(1)+TXLOAD(1)+LDI(1) = 5 clks
+        if idx == 0:
+            s.pins(4, 0x09, 0x00)
+        else:
+            s.pins(5, 0x0B, 0x00)
+        # OUT(1)+DELAY4(4) = 5 clks before first rising edge
+        s.pins(5, 0x0B, (byte & 1) << 1)
+        for b in range(8):
+            cur = ((byte >> b) & 1) << 1
+            nxt = ((byte >> (b + 1)) & 1) << 1 if b < 7 else 0
+            s.pins(6, 0x0B, 0x01 | cur)  # SCK=1
+            s.pins(1, 0x0B, cur)         # SCK=0, before OUT
+            s.pins(5, 0x0B, nxt)         # SCK=0, after OUT
+    # RET(1) + HIGH P3(1)
+    s.pins(1, 0x0B, 0x00)
+    s.pins(1, 0x0B, 0x08)
+    s.idle()
+    s.status()
+
+    # 4) I2C multi-phase transaction calling i2c_start, i2c_bit, and i2c_stop.
+    #    P0=SCL, P1=SDA (open-drain: 1 releases, 0 pulls low).
+    s.start("i2c_subroutine", [
+        "CALL i2c_start",   # 0
+        "LDI R0,0x5a",      # 1
+        "TXLOAD R0",        # 2
+        "LDI R2,2",         # 3 (2 bits to keep sim compact)
+        "next_b:",
+        "CALL i2c_bit",     # 4
+        "DJNZ R2,next_b",   # 5
+        "CALL i2c_stop",    # 6
+        "SIGNAL 0x12",      # 7
+        "HALT",             # 8
+        "i2c_start:",
+        "RELEASE P0",       # 9
+        "RELEASE P1",       # 10
+        "DELAY 4",          # 11
+        "LOW P1",           # 12 (START: SDA falls while SCL high)
+        "DELAY 4",          # 13
+        "LOW P0",           # 14
+        "RET",              # 15
+        "i2c_bit:",
+        "OUT P1",           # 16
+        "DELAY 4",          # 17
+        "RELEASE P0",       # 18
+        "WAIT HI,P0",       # 19 (respects clock stretching)
+        "DELAY 4",          # 20
+        "LOW P0",           # 21
+        "RET",              # 22
+        "i2c_stop:",
+        "LOW P1",           # 23
+        "DELAY 4",          # 24
+        "RELEASE P0",       # 25
+        "DELAY 4",          # 26
+        "RELEASE P1",       # 27 (STOP: SDA rises while SCL high)
+        "RET",              # 28
+    ], {6: 3})              # open-drain mask: P0 | P1
+    s.pins(65, drive=3, mask=0)
+    s.idle(event=True)
+    s.status()
+    s.read(2, 11, 0x12)
+
+    # 5) JTAG reusable TAP helpers calling tap_reset and shift_dr.
+    #    P0=TCK, P1=TDI, P2=TDO, P3=TMS.
+    s.start("jtag_subroutine", [
+        "CALL tap_reset",   # 0
+        "CALL shift_dr",    # 1
+        "SIGNAL 0x34",      # 2
+        "HALT",             # 3
+        "tap_reset:",
+        "HIGH P3",          # 4 (TMS=1)
+        "LDI R2,5",         # 5
+        "rst_clk:",
+        "LOW P0",           # 6
+        "HIGH P0",          # 7
+        "DJNZ R2,rst_clk",  # 8
+        "LOW P0",           # 9
+        "RET",              # 10
+        "shift_dr:",
+        "LOW P3",           # 11 (TMS=0)
+        "HIGH P0",          # 12
+        "LOW P0",           # 13
+        "HIGH P1",          # 14 (TDI=1)
+        "HIGH P0",          # 15
+        "LOW P0",           # 16
+        "RET",              # 17
+    ])
+    s.pins(32, drive=0, mask=0)
+    s.idle(event=True)
+    s.status()
+    s.read(2, 11, 0x34)
+
