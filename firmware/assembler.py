@@ -4,7 +4,7 @@ Python is the macro language. A program is a list of instruction strings,
 with a label on a line by itself. Registers and pins are numbered 0 to 7.
 """
 
-SYSTEM = "HALT NOP MARK CLR SIGNAL".split()
+SYSTEM = "HALT NOP MARK CLR SIGNAL CALL RET".split()
 ALU = "MOV ADD SUB AND OR XOR CMP NOT".split()
 GPIO = "LOW HIGH RELEASE TOGGLE PUT GET OUT IN".split()
 SHIFT = "TXLOAD RXREAD RXCLR PARCLR SHL SHR CRCBIT PARRD".split()
@@ -31,6 +31,12 @@ def encode(line, labels):
         return field(int(args[i], 0), width)
 
     if op in SYSTEM:
+        if op == "CALL":
+            return 0x0500 | labels[args[0]]
+        if op == "RET":
+            if args:
+                raise ValueError("RET takes no operand")
+            return 0x0600
         return SYSTEM.index(op) << 8 | (number(0, 8) if args else 0)
     if op in ("LDI", "LHI", "ADDI"):
         value = int(args[1], 0)

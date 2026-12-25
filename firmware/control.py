@@ -86,3 +86,129 @@ def control(s):
         s.idle()
         s.status()
 
+    # Hardware 4-entry CALL/RET return stack verification.
+    # Remember: cycle 0..2 are the go/IMEM launch cycles, then each retired
+    # instruction's GPIO effect appears 1 clock later.
+    s.start("call_ret_basic", [
+        "CALL pulse",       # 0 -> 4
+        "CALL pulse",       # 1 -> 4
+        "SIGNAL 0x2a",      # 2
+        "HALT",             # 3
+        "pulse:",
+        "HIGH P0",          # 4
+        "LOW P0",           # 5
+        "RET",              # 6 -> 1, then 2
+    ])
+    s.pins(1)               # CALL pulse
+    s.pins(1, 1, 1)         # HIGH P0
+    s.pins(1, 1, 0)         # LOW P0
+    s.pins(1, 1, 0)         # RET
+    s.pins(1, 1, 0)         # CALL pulse
+    s.pins(1, 1, 1)         # HIGH P0
+    s.pins(1, 1, 0)         # LOW P0
+    s.pins(1, 1, 0)         # RET
+    s.pins(1, 1, 0, event=True)  # SIGNAL 0x2a
+    s.idle(event=True)
+    s.status()
+    s.read(2, 11, 0x2a)
+
+    # 4-level nested CALL/RET chain verifying LIFO ordering across all 4 slots.
+    s.start("call_ret_nested_4", [
+        "CALL f1",          # 0 -> 4
+        "HIGH P3",          # 1
+        "SIGNAL 0x55",      # 2
+        "HALT",             # 3
+        "f1:",
+        "HIGH P0",          # 4
+        "CALL f2",          # 5 -> 8
+        "LOW P0",           # 6
+        "RET",              # 7 -> 1
+        "f2:",
+        "HIGH P1",          # 8
+        "CALL f3",          # 9 -> 12
+        "LOW P1",           # 10
+        "RET",              # 11 -> 6
+        "f3:",
+        "HIGH P2",          # 12
+        "CALL f4",          # 13 -> 16
+        "LOW P2",           # 14
+        "RET",              # 15 -> 10
+        "f4:",
+        "TOGGLE P0",        # 16 (P0: 1 -> 0)
+        "RET",              # 17 -> 14
+    ])
+    s.pins(1)                        # CALL f1
+    s.pins(1, 0x01, 0x01)            # f1: HIGH P0
+    s.pins(1, 0x01, 0x01)            # f1: CALL f2
+    s.pins(1, 0x03, 0x03)            # f2: HIGH P1
+    s.pins(1, 0x03, 0x03)            # f2: CALL f3
+    s.pins(1, 0x07, 0x07)            # f3: HIGH P2
+    s.pins(1, 0x07, 0x07)            # f3: CALL f4
+    s.pins(1, 0x07, 0x06)            # f4: TOGGLE P0
+    s.pins(1, 0x07, 0x06)            # f4: RET -> 14
+    s.pins(1, 0x07, 0x02)            # f3: LOW P2
+    s.pins(1, 0x07, 0x02)            # f3: RET -> 10
+    s.pins(1, 0x07, 0x00)            # f2: LOW P1
+    s.pins(1, 0x07, 0x00)            # f2: RET -> 6
+    s.pins(1, 0x07, 0x00)            # f1: LOW P0
+    s.pins(1, 0x07, 0x00)            # f1: RET -> 1
+    s.pins(1, 0x0F, 0x08)            # main: HIGH P3
+    s.pins(1, 0x0F, 0x08, event=True)  # main: SIGNAL 0x55
+    s.idle(event=True)
+    s.status()
+    s.read(2, 11, 0x55)
+
+    # CALL/RET inside a DJNZ loop (3 iterations).
+    s.start("call_ret_in_loop", [
+        "LDI R2,3",         # 0
+        "loop:",
+        "CALL blink",       # 1 -> 4
+        "DJNZ R2,loop",     # 2 -> 1 (x2), then 3
+        "HALT",             # 3
+        "blink:",
+        "HIGH P0",          # 4
+        "LOW P0",           # 5
+        "RET",              # 6 -> 2
+    ])
+    s.pins(2)               # LDI R2,3 + CALL blink
+    for i in range(3):
+        s.pins(1, 1, 1)     # HIGH P0
+        s.pins(1, 1, 0)     # LOW P0
+        s.pins(1, 1, 0)     # RET
+        s.pins(1, 1, 0)     # DJNZ
+        if i < 2:
+            s.pins(1, 1, 0) # CALL blink
+    s.idle()
+    s.status()
+
+    # Stack fault cases: overflow (depth 5), underflow (RET on empty stack),
+    # and reset clearing the return stack pointer.
+    for name, code, cause in [
+        ("call_overflow", [
+            "CALL a", "a:", "CALL b", "b:", "CALL c", "c:",
+            "CALL d", "d:", "CALL e", "e:", "HALT",
+        ], 6),
+        ("ret_underflow", ["RET", "HALT"], 6),
+    ]:
+        s.start(name, code)
+        s.pins(20, mask=0)
+        s.idle(event=True)
+        s.status(cause=cause)
+
+    s.start("call_ret_reset_clears_stack", [
+        "CALL sub",         # 0 -> 2 (sp=1)
+        "HALT",             # 1
+        "sub:",
+        "HIGH P0",          # 2
+        "DELAY 100",        # 3
+        "RET",              # 4
+    ])
+    s.pins(5, mask=0)
+    s.row("reset")
+    s.idle()
+    s.write(2, 0, 4)        # entry_pc = RET instruction (pc=4)
+    s.write(3, 0, 1)        # go -> must fault with underflow (cause=6)
+    s.pins(5, mask=0)
+    s.idle(event=True)
+    s.status(cause=6)
+

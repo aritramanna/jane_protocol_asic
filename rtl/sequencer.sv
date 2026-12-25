@@ -32,6 +32,9 @@ module sequencer (
     logic [23:0] elapsed;
     logic [11:0] delay_left;
     logic load_pending;
+    // 4-entry hardware return stack for deterministic 1-cycle CALL / RET.
+    logic [7:0] ret_stack [0:3];
+    logic [2:0] sp;
     wire [3:0] op = insn[15:12];
     wire [2:0] fn = insn[11:9];
     wire [2:0] dst = insn[8:6];
@@ -111,7 +114,14 @@ module sequencer (
         stall = 0;
         fault = 0;
         case (op)
-            0: if (insn[11:8] > 4) fault = 1;
+            0: begin
+                if (insn[11:8] == 5) begin
+                    if (sp == 3'd4) fault = 6; // CALL stack overflow
+                end else if (insn[11:8] == 6) begin
+                    if (|insn[7:0]) fault = 1; // RET takes no operand
+                    else if (sp == 3'd0) fault = 6; // RET stack underflow
+                end else if (insn[11:8] > 4) fault = 1;
+            end
             4: if (pin_write && |(owned & dst_sel)) fault = 2;
             5: stall = !wait_ok[insn[11:10]];
             6: begin
@@ -145,6 +155,8 @@ module sequencer (
         if (go) next_pc = entry_pc;
         else if (retire) begin
             next_pc = pc + 1'b1;
+            if (op == 0 && insn[11:8] == 5) next_pc = insn[7:0]; // CALL
+            if (op == 0 && insn[11:8] == 6) next_pc = ret_stack[sp[1:0] - 2'd1]; // RET
             if (op == 8 && conditions[insn[11:8]]) next_pc = insn[7:0];
             if (op == 9 && regs[fn] != 1) next_pc = insn[7:0];
         end
@@ -181,6 +193,8 @@ module sequencer (
             parity <= 0;
             zero <= 0;
             carry <= 0;
+            sp <= 0;
+            for (int i = 0; i < 4; i++) ret_stack[i] <= 0;
             for (int i = 0; i < 8; i++) regs[i] <= 0;
         end else if (go || cpu_clear) begin
             running <= go;
@@ -202,6 +216,8 @@ module sequencer (
             parity <= 0;
             zero <= 0;
             carry <= 0;
+            sp <= 0;
+            for (int i = 0; i < 4; i++) ret_stack[i] <= 0;
             for (int i = 0; i < 8; i++) regs[i] <= 0;
         end else if (resume_req) begin
             // The instruction RAM reloads the suspended PC on this edge.
@@ -244,6 +260,11 @@ module sequencer (
                     0: begin
                         if (insn[11:8] == 2) age <= 1;
                         if (insn[11:8] == 4) message <= insn[7:0];
+                        if (insn[11:8] == 5) begin
+                            ret_stack[sp[1:0]] <= pc + 1'b1;
+                            sp <= sp + 3'd1;
+                        end
+                        if (insn[11:8] == 6) sp <= sp - 3'd1;
                     end
                     1: regs[fn] <= {7'b0, insn[8:0]};
                     2, 3: begin
