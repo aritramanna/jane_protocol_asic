@@ -149,6 +149,41 @@ covergroup cg_ext_features;
         bins wrap_open = {2'b10};
         bins wrap_full = {2'b11};
     }
+    cp_side_en: coverpoint dut.core.side_en
+        iff (dut.core.retire && dut.core.op == OP_GPIO) {
+        bins disabled = {0};
+        bins enabled  = {1};
+    }
+    cp_side_val: coverpoint dut.core.side_val
+        iff (dut.core.retire && dut.core.op == OP_GPIO && dut.core.side_en) {
+        bins low  = {0};
+        bins high = {1};
+    }
+    cp_side_alias: coverpoint (dut.side_pin == dut.core.pin)
+        iff (dut.core.retire && dut.core.op == OP_GPIO && dut.core.side_en) {
+        bins distinct = {0};
+        bins aliased  = {1};
+    }
+    cp_side_conflict: coverpoint (dut.core.side_en && |(dut.owned & dut.core.side_sel))
+        iff (dut.running && dut.core.op == OP_GPIO) {
+        bins hit = {1};
+    }
+    cp_trace_ts_mode: coverpoint dut.trace_ts_mode iff (dut.trace_write) {
+        bins pc_mode = {0};
+        bins ts_mode = {1};
+    }
+    cp_trace_ts_div: coverpoint dut.trace_ts_div
+        iff (dut.running && dut.trace_en && dut.trace_ts_mode) {
+        bins d1    = {0};
+        bins d16   = {1};
+        bins d256  = {2};
+        bins d4096 = {3};
+    }
+    cp_trace_ts_ovf: coverpoint dut.trace_ts_ovf
+        iff (dut.running && dut.trace_en && dut.trace_ts_mode) {
+        bins clear = {0};
+        bins ovf   = {1};
+    }
 endgroup
 
 // -----------------------------------------------------------------------------
@@ -215,6 +250,11 @@ covergroup cg_host_swd;
     cp_mode: coverpoint dut.debug_mode {
         bins spi = {0};
         bins swd = {1};
+    }
+    // P7 is visible to GPIO in SPI mode and reserved for SWDIO in SWD mode.
+    cp_p7_mux: coverpoint {dut.debug_mode, dut.uio_oe[7]} {
+        bins spi_p7_available = {2'b01};
+        bins swd_p7_reserved  = {2'b10};
     }
     cp_swd_state: coverpoint dut.target.state {
         bins states[] = {

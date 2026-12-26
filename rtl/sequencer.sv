@@ -65,6 +65,7 @@ module sequencer #(
     input  logic [ADDR_W-1:0]           brk_pc,
     input  logic [NUM_PINS-1:0]         trig_mask,
     input  logic [NUM_PINS-1:0]         event_mask,
+    input  logic [$clog2(NUM_PINS)-1:0] side_pin,
     input  logic [WDOG_W-1:0]           watchdog,
     input  logic                        msb_first,
     input  logic [INSN_W-1:0]           insn,
@@ -145,6 +146,9 @@ module sequencer #(
     logic [PIN_IDX_W-1:0]   wait_pin;
     logic [NUM_REGS-1:0]    dst_sel;
     logic [NUM_PINS-1:0]    pin_sel;
+    logic [NUM_PINS-1:0]    side_sel;
+    logic                   side_en;
+    logic                   side_val;
     logic [DATA_W-1:0]      dst_value;
     logic                   pin_sample;
     logic [DATA_W-1:0]      imm;
@@ -195,6 +199,8 @@ module sequencer #(
                           samples[wait_pin], !samples[wait_pin]};
     assign busy        = stream_busy || armed;
     assign pin_write   = op == OP_GPIO && fn != 5 && fn != 7;
+    assign side_en     = op == OP_GPIO && insn[1];
+    assign side_val    = insn[0];
     assign halt        = op == OP_SYS && insn[11:8] == 0;
 
     // -------------------------------------------------------------------------
@@ -207,6 +213,8 @@ module sequencer #(
         dst_sel[dst] = 1'b1;
         pin_sel = '0;
         pin_sel[pin] = 1'b1;
+        side_sel = '0;
+        side_sel[side_pin] = 1'b1;
         dst_value = '0;
         for (int i = 0; i < NUM_REGS; i++)
             dst_value |= regs[i] & {DATA_W{dst_sel[i]}};
@@ -260,7 +268,8 @@ module sequencer #(
                     else if (sp == '0) fault = FAULT_STACK; // RET stack underflow
                 end else if (insn[11:8] > 4) fault = FAULT_ILLEGAL;
             end
-            OP_GPIO: if (pin_write && |(owned & pin_sel)) fault = FAULT_CONFLICT;
+            OP_GPIO: if ((pin_write && |(owned & pin_sel)) ||
+                         (side_en && |(owned & side_sel))) fault = FAULT_CONFLICT;
             OP_WAIT: stall = !wait_ok[insn[11:10]];
             OP_DELAY: begin
                 if (insn[11:0] == 0) fault = FAULT_ILLEGAL;
@@ -464,6 +473,15 @@ module sequencer #(
                         else if (fn == 2 || fn == 6) carry <= ~alu[DATA_W];
                     end
                     OP_GPIO: begin
+                        // Side-set applies first so primary pin wins on aliasing.
+                        if (side_en) begin
+                            for (int i = 0; i < NUM_PINS; i++) begin
+                                if (side_sel[i]) begin
+                                    gpio_oe[i]   <= 1'b1;
+                                    gpio_data[i] <= side_val;
+                                end
+                            end
+                        end
                         for (int i = 0; i < NUM_PINS; i++) begin
                             if (pin_sel[i]) begin
                                 if (pin_write) gpio_oe[i] <= fn != 2;

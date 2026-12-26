@@ -757,3 +757,126 @@ def control(s):
     s.status(stream=True)
     s.read(1, 0, 0xA53C)
 
+    # 18) Side-set GPIO execution (OP_GPIO insn[1:0] + CSR 7[3:1]):
+    #     simultaneous dual-pin updates, GET+side-set, open-drain side-set,
+    #     and primary-pin priority when side_pin == pin.
+    s.start("side_set_gpio_simultaneous", [
+        "HIGH P0,SIDE=1",       # 0: P0=1 and P2=1 on the exact same edge
+        "LOW P0,SIDE=0",        # 1: P0=0 and P2=0 on the exact same edge
+        "GET P1,R3,SIDE=1",     # 2: sample P1 while driving P2=1
+        "RELEASE P0,SIDE=0",    # 3: release P0 while driving P2=0
+        "LDI R0,0",             # 4: switch side_pin = P0 (alias test)
+        "CSRW R0,7",            # 5
+        "LOW P0,SIDE=1",        # 6: primary P0=0 beats SIDE=1 on P0
+        "LDI R0,4",             # 7: open-drain on P2
+        "CSRW R0,6",            # 8
+        "LDI R0,4",             # 9: side_pin = P2 (2 << 1)
+        "CSRW R0,7",            # 10
+        "HIGH P0,SIDE=1",       # 11: P0=1 driven, P2 Hi-Z (open-drain)
+        "LOW P0,SIDE=0",        # 12: P0=0 driven, P2=0 driven low
+        "HALT",                 # 13
+    ], {7: 2 << 1})             # side_pin = P2
+    s.pins(1, 0x05, 0x05, drive=0)   # 0: P0=1, P2=1 simultaneously
+    s.pins(1, 0x05, 0x00, drive=0)   # 1: P0=0, P2=0 simultaneously
+    s.pins(1, 0x05, 0x04, drive=2)   # 2: GET P1 while P2=1
+    s.pins(1, 0x04, 0x00, drive=0)   # 3: P0 released, P2=0
+    s.pins(2, 0x04, 0x00, drive=0)   # 4..5: LDI + CSRW
+    s.pins(1, 0x05, 0x00, drive=0)   # 6: alias -> P0=0 wins over SIDE=1
+    s.pins(4, 0x05, 0x00, drive=0)   # 7..10: set open_drain + side_pin
+    s.pins(1, 0x01, 0x01, drive=0)   # 11: P0=1, P2 Hi-Z (open-drain!)
+    s.pins(1, 0x05, 0x00, drive=0)   # 12: P0=0, P2=0 pulled low
+    s.idle()
+    s.status()
+
+    # 19) Side-set pin-ownership conflict fault: GET on free P1 with SIDE=0
+    #     targeting stream-owned P0 must raise FAULT_CONFLICT (cause=2).
+    tx_ss = profile(mask=1, period=6, size=16, code=0)
+    s.start("side_set_conflict_fault", [
+        "START TX,0",
+        "GET P1,R3,SIDE=0",
+        "HALT",
+    ], tx_ss | {7: 0}, {0: 0})
+    s.pins(10, drive=0, mask=0)
+    s.idle(event=True)
+    s.status(cause=2)
+
+    # 20) Timestamped trace mode (CSR 28[5]=1): single-word {ts_delta, samples},
+    #     prescaler div=00 (/1), exact delta measurement, and no overflow.
+    s.start("trace_ts_delta_div1", [
+        "NOP",
+        "NOP",
+        "NOP",
+        "LDI R0,0x31",      # clear=1, ts_mode=1, div=00(/1), mode=00(edges), en=1
+        "CSRW R0,28",
+        "HIGH P0",          # edge 0: P0=1
+        "NOP",              # 4 NOPs -> 4 cycles gap to edge 1
+        "NOP",
+        "NOP",
+        "NOP",
+        "HIGH P1",          # edge 1: P1|P0=3 (delta == 4!)
+        "NOP",
+        "NOP",
+        "NOP",
+        "HALT",
+    ])
+    s.pins(22, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x20)        # disable trace, keep ts_mode=1
+    s.read(2, 29, 0x0002)       # trace_ptr=2, trace_ts_ovf=0, trace_full=0
+    s.write(2, 30, 0)
+    s.read(2, 31, 0x01, 0x00ff) # edge 0 low byte = P0 (0x01)
+    s.write(2, 30, 1)
+    s.read(2, 31, 0x0403)       # edge 1: delta=4, samples=0x03
+
+    # 21) Timestamped trace saturation (0xFF) + sticky CSR 29[14] + clear strobe,
+    #     plus prescaler modes div=01 (/16), div=10 (/256), and div=11 (/4096).
+    s.start("trace_ts_ovf_and_prescalers", [
+        "NOP",
+        "NOP",
+        "NOP",
+        "LDI R0,0x31",      # clear=1, ts_mode=1, div=00(/1), edges, en=1
+        "CSRW R0,28",
+        "HIGH P0",          # edge 0 (before long delay)
+        "DELAY 270",        # >255 cycles -> delta saturates at 0xFF
+        "HIGH P1",          # edge 1 -> logs 0xFF03 and sets trace_ts_ovf=1
+        "NOP",
+        "NOP",
+        "NOP",
+        "HALT",
+    ])
+    s.pins(290, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x20)
+    s.read(2, 29, 0x4002)       # trace_ts_ovf=1 (bit 14), trace_ptr=2
+    s.write(2, 30, 1)
+    s.read(2, 31, 0xFF03)       # saturated 0xFF sentinel + samples=0x03
+    s.write(2, 28, 0x10)        # clear strobe clears ptr, full, AND ts_ovf
+    s.read(2, 29, 0x0000)
+
+    # Exercise prescalers div=01 (/16), div=10 (/256), div=11 (/4096)
+    for div_bits, delay_cyc, exp_hi in [(1, 48, 0x03), (2, 10, 0x00), (3, 10, 0x00)]:
+        ctrl_val = 0x31 | (div_bits << 6)
+        s.start(f"trace_ts_div_{div_bits}", [
+            "NOP",
+            "NOP",
+            "NOP",
+            f"LDI R0,{ctrl_val}",
+            "CSRW R0,28",
+            "HIGH P0",
+            f"DELAY {delay_cyc}",
+            "HIGH P1",
+            "NOP",
+            "NOP",
+            "NOP",
+            "HALT",
+        ])
+        s.pins(delay_cyc + 20, drive=0, mask=0)
+        s.idle()
+        s.status()
+        s.write(2, 28, 0x20 | (div_bits << 6))
+        s.read(2, 29, 0x0002)   # 2 edges, trace_ts_ovf=0
+        s.write(2, 30, 1)
+        s.read(2, 31, (exp_hi << 8) | 0x03)
+

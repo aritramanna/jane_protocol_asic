@@ -141,30 +141,30 @@ The SWD target is dedicated RTL and can load an empty chip before the first inst
 
 The external reset asynchronously asserts and synchronously releases reset. Debug software can reset the functional blocks while keeping the SWD link alive. Single stepping holds the selected stream, bit phase and current GPIO levels between instructions. A timed WAIT, DELAY, CELL or JOIN can require multiple clocks. Check the stepping and running flags before issuing the next step. Use CPUCLR with CPUWAIT to release the pins and return to the entry address.
 
-## 4. ISA v0.1
+## 4. Implemented ISA (authoritative)
 
-All words are 16 bits, with the opcode in bits 15:12. The table lists remaining fields from high to low. A number after a field is its width. Reserved fields must be zero. Unknown encodings fault. Arithmetic wraps to 16 bits. Branches use the state from the previous completed instruction.
+This section specifies the decoder in `rtl/sequencer.sv` and shared constants in `rtl/asic_pkg.sv`. All instructions are 16 bits; `insn[15:12]` is the opcode. Registers are 16 bits wide and addressed by four-bit indices (`R0`–`R15`). Fields below are shown from bit 15 down to bit 0. Encodings not assigned below are reserved; reserved bits must be zero. Illegal system sub-opcodes and invalid operands fault with `FAULT_ILLEGAL` (1).
 
 | Hex | Low 12 bits | Mnemonic and effect |
 |---|---|---|
-| 0 | `fn4 arg8` | `HALT, NOP, MARK, CLR, SIGNAL`. MARK sets age to zero on its execution edge. CLR clears selected sticky events. |
-| 1 | `r3 imm9` | `LDI r,k` zero-extends k. |
-| 2 | `fn3 d3 s3 000` | `MOV, ADD, SUB, AND, OR, XOR, CMP, NOT`. Binary operations use d and s. CMP sets flags from d−s and keeps d. |
-| 3 | `r3 imm9` | `ADDI r,k` with signed 9-bit k. |
-| 4 | `fn3 pin3 arg3 000` | `LOW, HIGH, RELEASE, TOGGLE, PUT, GET, OUT, IN`. PUT drives register bit 0. GET writes a zero-extended pin sample. OUT shifts TX onto the pin. IN shifts the pin into RX. |
-| 5 | `mode2 pin3 0000000` | `WAIT lo/hi/rise/fall,p`. Level waits inspect synchronized pins. Edge waits consume the corresponding pending event. |
-| 6 | `n12` | `DELAY n` occupies exactly n clocks, 1–4095. |
-| 7 | `n12` | `AT n` retires when age reaches n. A late arrival sets LATE and proceeds immediately. |
-| 8 | `cond4 target8` | `BR cond,label` takes one clock on both paths. |
-| 9 | `r3 0 target8` | `DJNZ r,label` decrements and jumps if the result is nonzero. Start with a positive count. |
-| A | `fn3 r3 arg6` | `TXLOAD, RXREAD, RXCLR, PARCLR, SHL, SHR, CRCBIT, PARRD`. CRCBIT feeds r[0] to the current CRC. |
-| B | `write1 r3 addr8` | `CSRR r,addr` or `CSRW addr,r`. Reads see a snapshot. Profile writes require idle. |
-| C | `write1 r3 base3 off5` | `LD/ST r,[base+off]` accesses a packet word. The unsigned word address must fit 0–255. LD takes two clocks, ST one. Busy or invalid access faults. |
-| D | `dir1 slot2 000000000` | `START tx/rx,slot` launches a preloaded stream asynchronously. Busy launch faults. |
-| E | `fn3 r3 arg6` | `ARM, CELL, DISARM, JOIN, CRCINIT, RUNCLR, SAMPLE, TAG` for bit timing and completion. |
-| F | `r3 imm9` | `LHI r,k` replaces bits 15:7 and preserves bits 6:0. Pair with LDI of the low seven bits for arbitrary constants. |
+| 0 | `fn4 arg8` | `HALT`, `NOP`, `MARK`, `CLR`, `SIGNAL`, `CALL`, `RET`. `MARK` clears age; `CLR` clears selected edge flags; `CALL` pushes `{code_page,pc+1}` and jumps through `next_page`; `RET` restores it. |
+| 1 | `r4 imm8` | `LDI r,k`, zero-extends k. |
+| 2 | `fn3 dst4 src4 1'b0` | `MOV, ADD, SUB, AND, OR, XOR, CMP, NOT`; destination is retained for CMP. |
+| 3 | `r4 imm8` | `ADDI r,k`, signed 8-bit immediate. |
+| 4 | `fn3 pin3 reg4 2'b00` | `LOW, HIGH, RELEASE, TOGGLE, PUT, GET, OUT, IN`. `PUT` uses register bit 0; `GET` samples pin into register bit 0; `OUT/IN` shift TX/RX. |
+| 5 | `mode2 pin3 7'b0` | `WAIT LO,HI,RISE,FALL`; edge waits consume the selected pending event. |
+| 6 | `n12` | `DELAY n`, legal range 1–4095. |
+| 7 | `n12` | `AT n`, waits for age ≥ n and sets late when age > n. |
+| 8 | `cond4 target8` | `BR cond,target`, target page is `next_page` when taken. |
+| 9 | `r4 4'b0 target8` | `DJNZ r,target`, decrement and branch unless result is zero. |
+| A | `fn3 r4 arg5` | `TXLOAD, RXREAD, RXCLR, PARCLR, SHL, SHR, CRCBIT, PARRD`. |
+| B | `write1 reg4 addr7` | `CSRR r,addr` / `CSRW addr,r`; CSR address is **7 bits** (0–127). |
+| C | `write1 reg4 base4 off3` | `LD/ST r,[base+off]`; 10-bit packet word address is `Rbase[9:0]+off`. |
+| D | `dir1 slot2 9'b0` | `START TX/RX,slot`; launches a configured stream. |
+| E | `fn3 r4 arg5` | `ARM, CELL, DISARM, JOIN, CRCINIT, RUNCLR, SAMPLE, TAG`. |
+| F | `r4 imm8` | `LHI r,k`, writes bits 15:8 and preserves bits 7:0. |
 
-Function numbers follow list order starting at zero. For GPIO, arg selects a register for PUT/GET and is zero otherwise. The four WAIT modes follow table order. For START, zero selects TX. Unused arguments are zero. CLR takes an eight-pin mask and clears both edge flags for those pins. A new edge wins over a simultaneous clear. SIGNAL latches its byte for the host. HALT releases outputs and retains completed data.
+Function numbers follow list order starting at zero. For GPIO, the four-bit register field is used only by PUT/GET; it is reserved zero for other functions. The five-bit argument field for SHIFT/BIT operations is reserved zero unless defined by that operation. `START` direction 0 is TX and 1 is RX. `CLR` uses the low eight bits as an edge-clear mask. A new edge wins over a simultaneous clear. `SIGNAL` latches its byte. `HALT` releases GPIO outputs and retains completed data.
 
 **Cost model.** One clock per instruction except LD, DELAY, AT, WAIT, CELL and JOIN. If DELAY begins at edge t, the next instruction starts at t+n. Age at edge t after MARK at edge m is min(t−m, 65535). A satisfied WAIT or AT retires on the qualifying edge and the next instruction starts one clock later. For example, a pin write at t=0, DELAY 5 at t=1 and a second write at t=6 produce six clocks of separation. No hidden delay slots.
 
@@ -503,8 +503,11 @@ The implemented RTL in `rtl/` and `src/` extends the original `2 × 256×16` / 8
 - **Current verification & PnR config:**
   - `CLOCK_PERIOD: 40` ns (`25 MHz` slow-corner signoff target; `DRT_OPT_ITERS: 40`, `PL_TARGET_DENSITY_PCT: 50`).
   - `make lint -Wall`: **0 warnings, 0 errors**.
-  - RTL UVM regression (`rtl/*.sv`): **293 / 293 PASS · `2,363,553` checks · `0` mismatches · `UVM_ERROR=0` · `UVM_FATAL=0`** (functional coverage: **`245 / 245` bins = `100.00%`** across `isa`, `faults`, `paging_mem`, `ext`, `streams`, `host_swd`).
-  - IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro-model regression (`src/*.sv` + `-DSYNTHESIS -DFUNCTIONAL`): **293 / 293 PASS · `2,363,553` checks · `0` mismatches**.
+  - RTL UVM regression (`rtl/*.sv`): **301 / 301 PASS · `2,364,117` checks · `0` mismatches · `UVM_ERROR=0` · `UVM_FATAL=0`** (functional coverage: **`262 / 262` bins = `100.00%`** across `isa`, `faults`, `paging_mem`, `ext`, `streams`, `host_swd`).
+  - IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro-model regression (`src/*.sv` + `-DSYNTHESIS -DFUNCTIONAL`): **301 / 301 PASS · `2,364,117` checks · `0` mismatches**.
+- **Incremental Hardware Enhancements (Zero Extra SRAM):**
+  - **Side-set GPIO (`OP_GPIO` `insn[1:0]` + `CSR 7[3:1]`):** Reuses reserved bits `insn[1]` (`SIDE_EN`) and `insn[0]` (`SIDE_VAL`) to drive an auxiliary pin (`side_pin` in `CSR 7[3:1]`) on the exact same clock edge as any GPIO/shift instruction, with ownership conflict detection (`FAULT_CONFLICT`), primary-pin priority on aliasing, and open-drain inheritance.
+  - **Single-Word Timestamped Trace (`CSR 28[7:5]` + `CSR 29[14]`):** `CSR 28[5]` selects `{ts_delta[7:0], samples[7:0]}` instead of `{pc, samples}` (preserving 1024 single-cycle records), with a 2-bit prescaler in `CSR 28[7:6]` (`÷1 / ÷16 / ÷256 / ÷4096`), saturation at `8'hFF`, and sticky overflow flag `trace_ts_ovf` in `CSR 29[14]` (cleared via `CSR 28[4]`, `system_reset`, or `!reset_n`).
   - CDC/RDC hardening: 2-FF synchronizer on `ui_in[7:3]` before `CSR 13` readback (`ui_meta → ui_sync`) and immediate stream `freeze` on `brk_hit_out`.
   - Full top-down parameterization (`tb_top` → `protocol_asic` → child modules), `logic` + `assign` (zero `wire`), centralized `asic_pkg` enums/`PROF_*` offsets/pure helpers, and matching UVM `protocol_test_pkg`.
   - Earlier 8-register baseline run `51831730511` (`CLOCK_PERIOD: 36` ns) cleared setup, hold, KLayout DRC, and LVS (only 6 routing DRC errors remained at `DRT_OPT_ITERS: 20`).

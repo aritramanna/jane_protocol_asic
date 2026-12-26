@@ -79,6 +79,11 @@ class Suite:
     def idle(self, clocks=3, **kwargs):
         self.pins(clocks, running=False, **kwargs)
 
+    def mode(self, swd):
+        # UI4 is synchronized for two core clocks; leave time for the mux
+        # between the SPI loader and SWD target to settle before pin checks.
+        self.row("mode", int(bool(swd)))
+
     def status(self, error=0, cause=0, stream=False):
         self.read(2, 1, (bool(cause) << 4) | error << 3 | stream << 2, 31)
         self.read(2, 3, cause)

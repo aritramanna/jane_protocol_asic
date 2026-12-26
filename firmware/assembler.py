@@ -73,6 +73,10 @@ def encode(line, labels):
     if op in ALU:
         return 0x2000 | ALU.index(op) << 9 | reg(args[0]) << 5 | reg(args[1]) << 1
     if op in GPIO or op == "WAIT":
+        side = 0
+        if op in GPIO and args and args[-1].startswith("SIDE="):
+            side_val = int(args.pop().split("=", 1)[1], 0)
+            side = (1 << 1) | field(side_val, 1)
         pin = args[-1] if op == "WAIT" else args[0]
         if not pin.startswith("P"):
             raise ValueError(pin)
@@ -81,7 +85,7 @@ def encode(line, labels):
             mode = ["LO", "HI", "RISE", "FALL"].index(args[0])
             return 0x5000 | mode << 10 | pin_id << 7
         source = reg(args[1]) if op in ("PUT", "GET") else 0
-        return 0x4000 | GPIO.index(op) << 9 | pin_id << 6 | source << 2
+        return 0x4000 | GPIO.index(op) << 9 | pin_id << 6 | source << 2 | side
     if op in ("DELAY", "AT"):
         ticks = number(0, 12)
         if not ticks and op == "DELAY":

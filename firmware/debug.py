@@ -41,6 +41,17 @@ class DebugPort:
 
 
 def debug(s):
+    # Exercise the UI4/P7 exception directly: program through SPI, then select
+    # SWD while the CPU is halted. P7 must be hidden from GPIO in SWD mode and
+    # restored when returning to SPI, with P0 remaining available throughout.
+    s.start("debug_p7_swd_mux", ["HIGH P0", "HIGH P7", "spin:", "BR ALWAYS,spin"])
+    s.pins(1, oe=0x01, data=0x01)
+    s.pins(19, oe=0x81, data=0x81)
+    s.mode(1)
+    s.pins(6, oe=0x01, data=0x01)
+    s.mode(0)
+    s.pins(6, oe=0x81, data=0x81)
+
     d = DebugPort(s, "debug_transport")
     d.read(CTRL, 1)
     d.read(STATUS, 6)
@@ -439,6 +450,7 @@ def debug(s):
         (4,  0xBEEF, 0xBEEF),           # WDOG_LO (16-bit)
         (5,  0x00A5, 0x00A5),           # WDOG_HI (8-bit)
         (6,  0x003C, 0x003C),           # OPEN_DRAIN (8-bit)
+        (7,  0x000F, 0x000F),           # MODE: side_pin[3:1] + msb_first[0]
         (7,  0x0001, 0x0001),           # MSB_FIRST (1-bit)
         (8,  0x00C3, 0x00C3),           # EVENT_MASK (8-bit)
         (24, 0x000B, 0x003B),           # CSR_PAGE: code=3,data=2 -> next follows code (3)
@@ -446,7 +458,7 @@ def debug(s):
         (24, 0x0000, 0x0000),           # restore pages to 0
         (26, 0x0755, 0x0755),           # CSR_BRK_CTRL: en=1,page=3,pc=0x55
         (27, 0x00F0, 0x00F0),           # CSR_TRIG_MASK (8-bit)
-        (28, 0x000F, 0x000F),           # CSR_TRACE_CTRL: mode=3,wrap=1,en=1
+        (28, 0x00EF, 0x00EF),           # CSR_TRACE_CTRL: div[7:6],ts[5],mode[3:2],wrap,en
         (28, 0x0010, 0x0000),           # clear strobe + disable trace
         (30, 0x03A5, 0x03A5),           # CSR_TRACE_ADDR (10-bit)
     ]:
