@@ -5,18 +5,18 @@
 | Document Property | Value |
 |---|---|
 | **Document ID** | `PG-PPE-001` |
-| **Revision** | `v1.0` (Tapeout Signoff Release) |
+| **Revision** | `v1.1` (Final Tapeout Signoff Release) |
 | **Date** | `2026-12-26` |
 | **Author** | Aritra Manna |
 | **Target Submission** | Jane Street Protocol Emulator ASIC Competition (Deadline: `2027-01-18 23:59 AoE`) |
 | **Target Foundry / PDK** | IHP 130 nm CMOS5L (`ihp-sg13cmos5l`) via Tiny Tapeout |
 | **Macro Allocation** | `8×4` tiles (`1724.16 × 710.64 µm`, `1.225 mm²` die / `1.165 mm²` core) |
-| **Signed-Off Commit** | `a1582f735a388d0c0dd41f5f57b00216b2d42f65` (`a1582f7`) |
-| **CI Signoff Run** | GitHub Actions [`51888566198`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51888566198) (`gds`: **PASS** `1h 15m 18s` · `precheck`: **PASS** `8m 22s`) |
-| **Signed-Off Clock** | `25.0 MHz` (`40.0 ns` period; slow-corner Fmax `~27.0 MHz`, typical `~38.5 MHz`) |
+| **Signed-Off Commit** | `124cf2afbbc4aa9538e8366ddf9d7ec62bded06b` (`124cf2a`) |
+| **CI Signoff Run** | GitHub Actions [`51958369197`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51958369197) (`gds`: **PASS** `1h 51m 21s` · `precheck`: **PASS** `8m 51s`) |
+| **Signed-Off Clock** | `25.0 MHz` (`40.0 ns` period; slow-corner Fmax `~29.2 MHz`, typical `~41.0 MHz`) |
 | **License** | Open Source (public repository) |
 
-> **Scope & Truthfulness Notice:** All RTL, ISA, CSR, verification, coverage, formal equivalence, gate-level simulation (GLS), and physical signoff numbers in this document reflect **verified outputs** from commit `a1582f7` and GitHub Actions run `51888566198`. Physical silicon bench measurements are **not** yet available (pre-fabrication). Earlier architectural study targets (e.g., `60 MHz` study budget) are explicitly distinguished from signed-off results.
+> **Scope & Truthfulness Notice:** All RTL, ISA, CSR, verification, coverage, formal equivalence, gate-level simulation (GLS), and physical signoff numbers in this document reflect **verified outputs** from commit `124cf2a` and GitHub Actions run `51958369197` (plus baseline run `51888566198` where noted for the DEF block map). Physical silicon bench measurements are **not** yet available (pre-fabrication). Earlier architectural study targets (e.g., `60 MHz` study budget) are explicitly distinguished from signed-off results.
 
 ---
 
@@ -112,11 +112,11 @@
 | **Profile Banks** | `NUM_PROFILES = 2` (`2 × 32 × 16`-bit = `1,024` FFs, CSRs `32–95`, zero SRAM contention) |
 | **Host & Debug Interfaces** | Oversampled Mode-0 SPI loader (`ui_in[4]=0`); SWD target + halfword AP (`ui_in[4]=1`); HW breakpoint; single-step |
 | **Observability** | Dedicated `1024×16` trace SRAM (`{pc, samples}` or `{ts_delta, samples}` with `÷1/÷16/÷256/÷4096` prescaler & overflow flag) |
-| **Stdcell / Macro Count** | `20,885` total instances (`20,882` stdcells + `3` SRAM macros), `2,071` sequential FFs |
-| **Total Area / Utilization** | `282,305 µm²` stdcell + `~239,025 µm²` SRAM = `521,360 µm²` pre-CTS (`50.05%` post-PnR total util, `37.17%` stdcell) |
-| **Wirelength / Congestion** | `1.937 m` final (`1,937,166 µm`); GRT `Metal3` `58.09%`, total `40.29%` (`0/0/0` overflow) |
-| **Signoff Timing (`40 ns`)** | Slow `+2.98 ns` (`~27.0 MHz`) · Typical `+14.01 ns` (`~38.5 MHz`) · Fast `+20.45 ns` (`~51.1 MHz`) · Hold `+80 ps` |
-| **Verification Signoff** | RTL `301/301` (`2,364,115` checks), Coverage `262/262` (`100.00%`), Formal LEC `SUCCESS`, Post-PnR GLS `301/301` |
+| **Stdcell / Macro Count** | `20,675` total instances (`20,672` stdcells + `3` SRAM macros), `2,071` sequential FFs |
+| **Total Area / Utilization** | `283,706 µm²` stdcell + `~239,025 µm²` SRAM = `522,759 µm²` pre-CTS (`50.18%` post-PnR total util, `37.33%` stdcell) |
+| **Wirelength / Congestion** | `1.909 m` final (`1,908,751 µm`, max net `1,685 µm`); GRT `Metal3` `57.23%` (`0/0/0` overflow) |
+| **Signoff Timing (`40 ns`)** | Slow `+5.79 ns` (`~29.2 MHz`) · Typical `+15.64 ns` (`~41.0 MHz`) · Fast `+21.34 ns` (`~53.6 MHz`) · Hold `+84 ps` |
+| **Verification Signoff** | RTL `310/310` (`2,364,320` checks), Coverage `262/262` (`100.00%`), Formal LEC `SUCCESS`, Post-PnR GLS `310/310` |
 | **Physical Signoff** | `0` Routing DRC · `0` KLayout DRC · `0` XOR · `0` Antenna · LVS `Circuits match uniquely.` · Precheck **PASS** |
 
 ### 1.3 Competition Alignment Matrix
@@ -608,17 +608,17 @@ Full log and reproduction details are archived in [`gls_simulation.md`](gls_simu
 
 | Component | Artifact / Version |
 |---|---|
-| **DUT Netlist** | `tt_um_jane_protocol_asic.v` (`4.9 MB`, extracted from run `51888566198` `tt_submission`) |
+| **DUT Netlist** | `tt_um_jane_protocol_asic.v` (extracted from run `51958369197` `tt_submission`) |
 | **SRAM Macro Model** | `RM_IHPSG13_1P_1024x16_c2_bm_bist.v` + `RM_IHPSG13_1P_core_behavioral_bm_bist.v` |
 | **Stdcell Models** | `sg13cmos5l_stdcell_verilator.v` + `ihp_udp_behavioral.sv` |
 | **Testbench** | `gls_tb_top.sv` (passive pin-safety assertion during reset/halt), `tb/bus_if.sv`, `tb/protocol_test_pkg.sv`, `rtl/asic_pkg.sv` |
 | **Simulator** | Verilator `5.054` (`--binary --timing --assert -DUVM_NO_DPI -DFUNCTIONAL`), UVM `1800.2-2020.3.2` |
-| **Build / Run Time** | Compile: **`34 s`** (`20 MB` binary) · Full 301-case regression: **`54 s`** |
+| **Build / Run Time** | **`1 m 30 s`** combined (compile + full 310-case regression) |
 
 ### 11.2 GLS Regression Result
 
 ```text
-SUMMARY cases=301 checks=2364115 mismatches=0
+SUMMARY cases=310 checks=2364320 mismatches=0
 UVM_WARNING :    2
 UVM_ERROR   :    0
 UVM_FATAL   :    0
@@ -647,25 +647,24 @@ From `src/config.json` (Tiny Tapeout `ttihp27a` Classic flow + `Project.ExtendPo
 | Metric | Value | Status |
 |---|---|---|
 | **Die Area / Core Area** | `1,225,260 µm²` / `1,165,280 µm²` | `8×4` tile |
-| **Total Instances (post-synth)** | `20,885` (`20,882` stdcells + `3` SRAM macros) | — |
-| **Stdcell Area / Sequential Area** | `282,305.3 µm²` / `101,455.8 µm²` (`2,071` FFs, `35.94%`) | — |
-| **Post-PnR Utilization** | **`50.05%`** total · **`37.17%`** stdcell (`44.7%` pre-CTS) | Optimal |
-| **GRT Layer Usage** | `Metal2`: `47.82%` · `Metal3`: **`58.09%`** · `Metal4`: `8.44%` · Total: **`40.29%`** | **`0/0/0` ovf** |
-| **DRT Convergence** | `28,814 → 19,478 → 18,078 → 1,158 → 83 → 8 → 8 →` **`0`** | **0 violations** |
-| **Final Wirelength** | **`1,937,166 µm`** (`1.937 m`; longest net `1,874.04 µm`) | Clean |
+| **Total Instances (post-synth)** | `20,675` (`20,672` stdcells + `3` SRAM macros) | — |
+| **Stdcell Area / Sequential Area** | `283,705.6 µm²` / `101,455.8 µm²` (`2,071` FFs, `35.76%`) | — |
+| **Post-PnR Utilization** | **`50.18%`** total · **`37.33%`** stdcell (`44.9%` pre-CTS) | Optimal |
+| **GRT `Metal3` Usage** | **`57.23%`** (`global_route__wirelength`: `2,346,969 µm`) | **`0/0/0` ovf** |
+| **Final Wirelength** | **`1,908,751 µm`** (`1.909 m`; longest net `1,684.6 µm`) | Clean |
 | **Routing DRC / Disconnected Pins** | `0` errors / `0` critical disconnected pins | **CLEAR** |
 | **XOR / Antenna** | `0` XOR diffs · `0` violating nets · `0` violating pins | **CLEAR** |
 | **KLayout DRC (`ihp-sg13cmos5l`)** | `0` errors (`RUN_MAGIC_DRC: 0` per Tiny Tapeout SRAM rule) | **CLEAR** |
 | **LVS** | `Circuits match uniquely.` | **CLEAR** |
-| **Tiny Tapeout Precheck** | Job `160458378486` (`8m 22s`) | **PASS** |
+| **Tiny Tapeout Precheck** | Job `160686800550` (`8m 51s`) | **PASS** |
 
 ### 12.3 Multi-Corner Static Timing Analysis (`40 ns` / `25 MHz`)
 
 | Corner | Setup Slack (`WNS`) | Critical Period | Implied Max Fmax | Hold Slack (`WNS`) |
 |---|---:|---:|---:|---:|
-| **Slow** (`1.08V`, `125°C` — *signoff bound*) | **`+2.982 ns`** | `37.018 ns` | **`~27.0 MHz`** | **`+0.596 ns`** |
-| **Typical** (`1.20V`, `25°C` — *nominal bench*) | **`+14.014 ns`** | `25.986 ns` | **`~38.5 MHz`** | **`+0.280 ns`** |
-| **Fast** (`1.32V`, `-40°C`) | **`+20.447 ns`** | `19.553 ns` | **`~51.1 MHz`** | **`+0.080 ns`** |
+| **Slow** (`1.08V`, `125°C` — *signoff bound*) | **`+5.789 ns`** | `34.211 ns` | **`~29.2 MHz`** | **`+0.591 ns`** |
+| **Typical** (`1.20V`, `25°C` — *nominal bench*) | **`+15.638 ns`** | `24.362 ns` | **`~41.0 MHz`** | **`+0.277 ns`** |
+| **Fast** (`1.32V`, `-40°C`) | **`+21.340 ns`** | `18.660 ns` | **`~53.6 MHz`** | **`+0.084 ns`** |
 
 ### 12.4 Silicon Layout & DEF-Extracted Block Placement
 
@@ -774,7 +773,8 @@ In accordance with the Jane Street competition FAQ, AI coding assistants were us
 | `0.5` | `2026-12-25` | `78ad3e7` | 16-register (`R0–R15`) ISA refactor, top-down parameterization |
 | `0.8` | `2026-12-26` | `e428c25` | `3×1024×16` (6 KB) SRAM upgrade, paging, breakpoints, trace SRAM, `245` coverage bins |
 | `0.9` | `2026-12-26` | `41ff0ed` | Side-set GPIO (`OP_GPIO insn[1:0]`), single-word timestamped trace (`CSR 28–29`), `301` cases / `262` bins |
-| **`1.0`** | **`2026-12-26`** | **`a1582f7` / `51888566198`** | **Shared 2R/1W regfile, `NUM_PROFILES = 2`, clean GDS/DRC/LVS/STA/Precheck/GLS signoff** |
+| `1.0` | `2026-12-26` | `a1582f7` / `51888566198` | Shared 2R/1W regfile, `NUM_PROFILES = 2`, clean GDS/DRC/LVS/STA/Precheck/GLS (`301/301`) |
+| **`1.1`** | **`2026-12-26`** | **`124cf2a` / `51958369197`** | **Fixed `BUG-28`–`BUG-34`, `310/310` RTL & post-PnR GLS PASS, `+5.79 ns` slow / `1.909 m` wire** |
 
 ## Appendix B. References
 
