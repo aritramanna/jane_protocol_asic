@@ -287,6 +287,22 @@ Identified during the line-by-line Extra-High RTL review and regression-verified
 - **Test:** `stream_rx_manch_p4_fixed_ok` (`first_word == 0x0005`, `stream_error == 0`, `stream_done == 1`).
 - **Status:** Fixed and verified.
 
+### BUG-35 — `stream_rx` Updates Destuffing State During Preamble Hunt (`!locked`)
+- **Severity:** Low (custom-protocol combination only — deferred, RTL frozen on `124cf2a`)
+- **Where:** `rtl/stream_rx.sv:214-226` / `src/stream_rx.sv:213-225`
+- **Root Cause:** `pending`, `count`, and `last_bit` update on every `sample_now` even while `locked == 0` (hunting for `PROF_DELIMITER`). Zero impact on USB (`PROF_STUFF = 6` ones-only never fires on `0x80` = 7 zeros + 1 one), Ethernet (`PROF_STUFF = 0`), or CAN (`PROF_PREFIX = 0`). Affects only a hypothetical custom protocol combining `PROF_PREFIX > 0` with `PROF_STUFF[8] == 1` (both-polarity stuffing) whose preamble contains `>= PROF_STUFF[7:0]` consecutive identical bits.
+- **Workaround / Future Fix:** Avoid combining `PROF_PREFIX > 0` with both-polarity stuffing across an unstuffed delimiter; gate destuffing updates on `locked` in a future v2 revision.
+- **Status:** Open (deferred — RTL frozen on `124cf2a` / run `51958369197`).
+
+### Final Structural Verification Summary (`124cf2a` / Run `51958369197`)
+- `rtl/` vs `src/` normalized parity: **`0` drift files** (excl. `word_ram.sv` macro wrapper)
+- `verilator --lint-only -Wall`: **`0` errors, `0` warnings**
+- Yosys `scc` (combinational loops): **`Found 0 SCCs`** across all 12 modules
+- Post-PnR netlist sequential cells: **`2,071 / 2,071` `sg13cmos5l_dfrbpq_1`** (100% async-reset DFFs; **`0` latches**, **`0` tristates**)
+- `debug_control` exhaustive decode (`65,536` addresses): **PASS (`0` errors)**
+- `asic_pkg::crc_step()` width sweep (`0,1,5,8,15,16,31,32,33,63`): **PASS**
+- RTL, IHP `1024×16` macro model, & post-PnR GLS: **`310/310` cases · `2,364,320` checks · `0` mismatches · `262/262` (`100.00%`) coverage**
+
 ### Minor Non-Bug Audit Notes (No Functional Impact)
 - `rtl/protocol_asic.sv:358-359`: `trace_ts_ovf` latches only when a `trace_write` stores a saturated `8'hFF` delta (not mid-idle if no subsequent trigger occurs before halt).
 - `rtl/bit_engine.sv:99`: `go || clear` does not reset `driven` or `previous` (`driven` is masked until `started = 1`; `previous` refreshes after 1 active cycle).

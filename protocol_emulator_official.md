@@ -585,7 +585,7 @@ Generated natively via Verilator `5.054` `covergroup`s (`tb/protocol_cov.sv`) an
 
 - **Formal LEC (`sequencer.sv`, `41ff0ed` vs. `a1582f7`):** Using Yosys `0.72+113`, an opcode-guarded bounded sequential SAT miter (`-seq 4`, reset on cycle 1) asserted equality on all `31` output ports (guarding only don't-care shared-mux outputs `ram_addr` on `OP_MEM`, `bus_data` on `OP_MEM|OP_CSR`, and `operand_bit` on `OP_BIT|OP_SHIFT`; all other 28 outputs unconditional):
   - Result: **`SAT proof finished - no model found: SUCCESS!`**
-- **Static frontends:** `verilator --lint-only -Wall` (**0 errors, 0 warnings**), `slang 12.1.0` on both `rtl/` and `src/ -DSYNTHESIS` (**0 errors, 0 warnings**), classic `Yosys 0.72+113` (`read_verilog -sv -DSYNTHESIS; hierarchy -check; proc; opt; check -assert`: **`RC=0`**).
+- **Static frontends & structural proofs:** `verilator --lint-only -Wall` (**0 errors, 0 warnings**), `slang 12.1.0` on both `rtl/` and `src/ -DSYNTHESIS` (**0 errors, 0 warnings**), classic `Yosys 0.72+113` (`RC=0`, **`Found 0 SCCs`** across all 12 modules), post-PnR netlist check (**`2,071/2,071` `sg13cmos5l_dfrbpq_1`** async-reset DFFs, **`0` latches**, **`0` tristates**), exhaustive `debug_control` `65,536`-address decode check (**PASS**), and `crc_step()` width sweep (`0..63`, **PASS**).
 
 ### 10.4 Representative Bugs Caught & Resolved
 
@@ -757,6 +757,7 @@ verilator --binary --timing --assert --top-module gls_tb_top --Mdir "$OBJDIR" -j
 - **No on-chip analog front-end:** Differential/3.3 V/pull-up physical layers (I²C, CAN, USB, 10BASE-T) require external Pmod components.
 - **Power-down state loss:** Deselected Tiny Tapeout tiles lose SRAM and register state and must be reloaded via SPI/SWD after selection/reset.
 - **Zero-delay GLS:** Post-PnR GLS used zero-delay functional models alongside multi-corner STA; SDF-annotated timing simulation is not part of the Verilator flow.
+- **Preamble destuffing corner (`BUG-35`, low):** In `stream_rx.sv`, destuffing state (`pending`/`count`/`last_bit`) runs while `!locked`. Zero impact on USB, Ethernet, or CAN; avoid combining `PROF_PREFIX > 0` with both-polarity stuffing (`PROF_STUFF[8] = 1`) across an unstuffed delimiter.
 - **Minor stale comment:** `src/protocol_asic.sv` header comments still mention "four 32-word profile banks" while the RTL parameter `NUM_PROFILES = 2` governs actual hardware (`CSRs 32–95`).
 
 ### 14.3 AI-Assistance Disclosure
