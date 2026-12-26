@@ -53,55 +53,180 @@ These are separate loadable demonstrations. The first implementation schedules o
 
 ```mermaid
 flowchart TB
-    host["Host MCU"] <-->|SPI on UI0–2| loader["Shared loader, CSRs and run control"]
-    probe["Debug host"] <-->|SWCLK and SWDIO| swd["SWD target and posted read buffer"]
-    swd <--> dap["Halfword access port"]
-    dap <-->|UI4 selects SWD| loader
-    dap --> resets["Synchronous reset controller"]
-    resets -->|Clear| cpu
-    resets -->|TX or RX abort| stream
-    resets -->|Release| gpio
-    dap <-->|Pause, step, PC and registers| cpu
-    loader <-->|Halted paged access| imem[("Instruction SRAM<br/>1024 × 16 (4 pages)")]
-    loader <-->|Halted paged access| arb["Packet RAM arbiter"]
-    arb <--> ram[("Packet SRAM<br/>1024 × 16 (2 KB)")]
-    loader -.->|CSR 28–31 readback| trace[("Trace Buffer SRAM<br/>1024 × 16 (2 KB)")]
-
-    subgraph cpu["16-bit sequencer"]
-        pc["code_page + 8-bit PC, decode<br/>16-deep CALL/RET stack, BRK_PC"]
-        execunit["16 × 16 registers, ALU and flags<br/>TX and RX shift registers"]
-        timers["Age counter, trig_mask waits<br/>and watchdog"]
-        pc <--> execunit
-        pc <--> timers
+    %% =========================
+    %% HOST AND DEBUG INTERFACES
+    %% =========================
+    subgraph HOST["HOST INTERFACES"]
+        MCU["Host MCU"]
+        DEBUG["SWD Debug Host"]
     end
 
-    subgraph stream["Programmable serial datapath"]
-        buf["Two 16-bit buffers<br/>Prefetch and packing"]
-        crc["CRC and bit stuffing"]
-        codec["NRZ, NRZI and Manchester"]
-        phase["Bit timer and phase tracking"]
-        buf <--> crc
-        crc <--> codec
-        phase --> codec
+    subgraph CTRL["HOST CONTROL AND DEBUG"]
+        SPI["SPI Slave Interface<br/>Command · Address · 16-bit Data"]
+        LOADER["Shared Loader<br/>IMEM / DMEM / CSR Access"]
+        RUN["Run Control<br/>Start · Stop · Status"]
+        CSR["CSR Bank<br/>Config · Status · Profiles · Ext 24–31"]
+        SWD["SWD Target<br/>Posted Read Buffer"]
+        DAP["Halfword Access Port"]
+        RESET["Synchronous Reset Controller"]
     end
 
-    loader -->|Run and stop| pc
-    imem <-->|Address and instruction| pc
-    arb <-->|Load and store| execunit
-    arb <-->|Exclusive stream access| buf
-    loader -.->|Four profiles| stream
-    cpu <-->|Commands and status| stream
+    MCU <-->|SPI UI0–2| SPI
+    SPI <--> LOADER
+    LOADER <--> RUN
+    LOADER <--> CSR
 
-    subgraph gpio["Pin interface"]
-        mux["Pin ownership and open-drain logic<br/>Registered data and output enable"]
-        sync["Two-stage input synchronizers<br/>and edge capture"]
+    DEBUG <-->|SWCLK UI3 / SWDIO P7| SWD
+    SWD <--> DAP
+    DAP <-->|UI4 selects SWD| LOADER
+    DAP <-->|Pause · Step · PC · Registers| CPU
+    DAP --> RESET
+
+    %% =========================
+    %% MEMORY SUBSYSTEM
+    %% =========================
+    subgraph MEM["MEMORY SUBSYSTEM"]
+        IMEM[("Instruction SRAM<br/>1024 × 16<br/>4 code pages")]
+        ARB["Packet RAM Arbiter<br/>CPU / Stream / Host"]
+        DMEM[("Packet SRAM<br/>1024 × 16<br/>4 host data pages")]
+        TRACE[("Trace SRAM<br/>1024 × 16<br/>1024 records")]
     end
-    execunit -->|GPIO writes| mux
-    codec -->|Encoded bits| mux
-    mux --> pins["Eight bidirectional pins P0–P7"]
-    pins --> sync
-    sync -->|Samples and events| cpu
-    sync -->|Continuous samples| stream
+
+    LOADER <-->|Halted paged access| IMEM
+    LOADER <-->|Halted paged access| ARB
+    ARB <--> DMEM
+    LOADER -.->|Trace readback CSR 28–31| TRACE
+
+    %% =========================
+    %% SEQUENCER
+    %% =========================
+    subgraph CPU["16-BIT PROGRAMMABLE SEQUENCER"]
+        PC["Program Counter<br/>2-bit code_page + 8-bit PC"]
+        FETCH["Instruction Fetch<br/>Synchronous SRAM interface"]
+        DEC["Instruction Decoder<br/>16 primary opcodes"]
+        REG["Register File<br/>16 × 16-bit GPRs"]
+        ALU["ALU<br/>ADD · SUB · Logic · Compare"]
+        FLAGS["Condition Flags<br/>Zero · Carry · Parity · Late"]
+        SHIFT["TX / RX Shift Registers<br/>16-bit each"]
+        STACK["CALL / RET Stack<br/>16 × 10-bit entries"]
+        TIMERS["Timing Unit<br/>Age Counter · Watchdog"]
+        EVENT["Event Unit<br/>Sticky Edges · Trigger Mask"]
+        GPIO_CTRL["GPIO Instruction Control<br/>+ Side-Set CSR 7[3:1]"]
+    end
+
+    PC --> FETCH
+    FETCH --> DEC
+    DEC <--> REG
+    REG <--> ALU
+    ALU --> FLAGS
+    REG <--> SHIFT
+    PC <--> STACK
+    PC <--> TIMERS
+    TIMERS <--> EVENT
+    DEC --> GPIO_CTRL
+
+    IMEM <-->|Instruction address / data| FETCH
+    ARB <-->|CPU load / store| REG
+
+    %% =========================
+    %% SERIAL DATAPATH
+    %% =========================
+    subgraph STREAM["PROGRAMMABLE SERIAL DATAPATH"]
+        PROFILE["Profile Configuration<br/>Pin Mask · Period · CRC · Coding"]
+        START["Stream / Bit Controller<br/>START TX / RX · JOIN · ARM / CELL"]
+        PREFETCH["TX / RX Word Buffers<br/>16-bit shift assembly"]
+        BITCOUNT["Bit Counter / Length Control"]
+        STUFF["Bit Stuffing / Destuffing"]
+        CRC["CRC Engine<br/>1–32 bit Poly · Seed · XOR"]
+        ENCODER["Line Coding<br/>NRZ · NRZI · Manchester"]
+        TIMER["Bit Timer<br/>Boundary · Sample Strobe"]
+        PHASE["Phase Tracking<br/>RX Edge Timing / SJW Resync"]
+        STREAM_STATUS["Stream / Bit Status<br/>Done · Error · Mismatch · Stuff Due"]
+    end
+
+    CSR -.-> PROFILE
+    CPU <--> START
+    START <--> PREFETCH
+    PROFILE --> START
+    PROFILE --> TIMER
+    PREFETCH <--> BITCOUNT
+    PREFETCH <--> STUFF
+    STUFF <--> CRC
+    CRC <--> ENCODER
+    TIMER --> ENCODER
+    PHASE --> TIMER
+    ENCODER --> STREAM_STATUS
+    BITCOUNT --> STREAM_STATUS
+    STREAM_STATUS --> CPU
+
+    ARB <-->|Exclusive stream RAM ownership| PREFETCH
+
+    %% =========================
+    %% GPIO AND PIN INTERFACE
+    %% =========================
+    subgraph GPIO["PIN INTERFACE"]
+        OWN["Pin Ownership Arbiter<br/>GPIO / Side-Set / Stream"]
+        ODR["Open-Drain Control"]
+        OUTREG["Registered Output Data"]
+        OEREG["Registered Output Enable"]
+        PINS["Eight Bidirectional Pins<br/>P0–P7 (P7 shared w/ SWDIO)"]
+        SYNC["Two-Stage Input Synchronizers"]
+        EDGE["Edge Detection<br/>Rising / Falling Flags"]
+        SAMPLE["Continuous Input Samples"]
+    end
+
+    GPIO_CTRL --> OWN
+    ENCODER --> OWN
+    OWN --> ODR
+    ODR --> OUTREG
+    ODR --> OEREG
+    OUTREG --> PINS
+    OEREG --> PINS
+
+    PINS --> SYNC
+    SYNC --> EDGE
+    SYNC --> SAMPLE
+
+    EDGE --> EVENT
+    SAMPLE --> CPU
+    SAMPLE --> PHASE
+
+    %% =========================
+    %% TRACE
+    %% =========================
+    subgraph TRACE_CTRL["TRACE CAPTURE"]
+        TRACE_CTRL_BLOCK["Trace Controller<br/>Mode · Enable · Wrap · Div · Ptr · Ovf"]
+        TRACE_FORMAT["Record Formatter<br/>PC + Samples / TS Delta + Samples"]
+    end
+
+    CPU -->|PC · stall_out| TRACE_CTRL_BLOCK
+    SAMPLE -->|samples != prev_samples| TRACE_CTRL_BLOCK
+    TRACE_CTRL_BLOCK --> TRACE_FORMAT
+    TRACE_FORMAT --> TRACE
+
+    %% =========================
+    %% RESET AND ABORT
+    %% =========================
+    RESET -->|Clear / halt| CPU
+    RESET -->|Abort TX / RX / Bit| STREAM
+    RESET -->|Release outputs| GPIO
+
+    %% =========================
+    %% STYLING
+    %% =========================
+    classDef control fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef compute fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef stream fill:#cffafe,stroke:#0891b2,color:#164e63
+    classDef memory fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef io fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    classDef trace fill:#ffe4e6,stroke:#e11d48,color:#881337
+
+    class SPI,LOADER,RUN,CSR,SWD,DAP,RESET control
+    class PC,FETCH,DEC,REG,ALU,FLAGS,SHIFT,STACK,TIMERS,EVENT,GPIO_CTRL compute
+    class IMEM,ARB,DMEM memory
+    class PROFILE,START,PREFETCH,BITCOUNT,STUFF,CRC,ENCODER,TIMER,PHASE,STREAM_STATUS stream
+    class OWN,ODR,OUTREG,OEREG,PINS,SYNC,EDGE,SAMPLE io
+    class TRACE_CTRL_BLOCK,TRACE_FORMAT,TRACE trace
 ```
 
 The sequencer drives individual pin transitions for timed loops. During a stream, the serial datapath takes ownership of its assigned pins and the packet SRAM until completion. Both paths observe the same synchronized inputs.
@@ -182,8 +307,8 @@ ARM selects the bit timing and CRC profile in arg[1:0], resets phase and arms ei
 |---|---|
 | 00–0F | Entry, status, fault PC, fault cause, watchdog low/high, GPIO open-drain mask, shift direction, edge mask, pending rise/fall, signal byte, age, external qualifiers, RX byte count, last sample |
 | 10–1F | Active CRC low/high, run count, bit timer phase, completed stream flags, first two RX words (15 and 16 hex), completion timestamp and diagnostic counters |
-| 20–3F, 40–5F, 60–7F, 80–9F | Four profiles of 32 words each. Select at launch without copying 32 words through the ALU. |
-| A0–FF | Reserved for future revisions |
+| 20–3F, 40–5F | Two hardware profile banks of 32 words each (`NUM_PROFILES = 2`, decimal CSRs `32–95`, `1,024` FFs total). Select at launch without copying 32 words through the ALU. All 96 CSRs (`0–95`) fit directly inside firmware `CSRR`/`CSRW`'s 7-bit address range (`0–127`). |
+| 60–FF | Reserved / unimplemented |
 
 Each profile has a 32-word stride. Proposed offsets are decimal below. See the [implemented profile fields](README.md#spi-programming-interface) for bit packing and the selected subset.
 
@@ -485,7 +610,11 @@ For a particularly clear flexibility demo, freeze the design and give a teammate
 The implemented RTL in `rtl/` and `src/` extends the original `2 × 256×16` / 8-register prototype while keeping full Tiny Tapeout `8×4` tile compatibility:
 
 - **16-register ISA (`R0–R15`):** Widened register fields to 4 bits across all instructions (`ALU`: `op(4)|fn(3)|dst(4)|src(4)|rsvd(1)`, `GPIO`: `op(4)|fn(3)|pin(3)|src(4)|rsvd(2)`, `LDI`/`ADDI`/`LHI`/`DJNZ`: 4-bit reg + 8-bit imm/target, `CSR`: 7-bit address, `LD`/`ST`: 4-bit reg + 4-bit base + 3-bit offset). `constant()` emits a clean 8+8 `LDI`/`LHI` pair.
-- **Three `RM_IHPSG13_1P_1024x16_c2_bm_bist` SRAM macros (6 KB total, `~239k µm²`):** Each macro is `236.8 × 336.46 µm` (`79,675 µm²`), placed at `x = 20.0`, `340.0`, `660.0` (`y = 3.78`, `FS`, `83.2 µm` routing channels). All three macros connect `.A_DOUT(read_data)` directly without an extra output register — fixing the 2-cycle SRAM read-latency bug previously caught by post-PnR GLS (documented in `docs/gls_sram_latency_bug.md`).
+- **Three `RM_IHPSG13_1P_1024x16_c2_bm_bist` SRAM macros (6 KB total, `~239k µm²`):** Each macro is `236.8 × 336.46 µm` (`79,675 µm²`), clustered on the left at **`[24.0, 18.9]`** (`IMEM`), **`[288.0, 18.9]`** (`DMEM`), and **`[552.0, 18.9]` µm** (`TRACE`, orientation `FS`), leaving a contiguous **`929.6 µm`-wide** standard-cell core on the right. All three macros connect `.A_DOUT(read_data)` directly without an extra output register — fixing the 2-cycle SRAM read-latency bug previously caught by post-PnR GLS (documented in `docs/gls_sram_latency_bug.md`).
+- **Routing-congestion RTL refactor (`a1582f7`):**
+  - Collapsed `sequencer.sv` register file from 6 parallel 16:1 read muxes + 4 writeback trees to **2 shared read ports** (`rd_idx_a`/`rd_idx_b`, keeping `debug_data = regs[debug_index]`) and **1 shared writeback port** (`wr_en`/`wr_idx`/`wr_data`).
+  - Reduced **`NUM_PROFILES` from `4 → 2`** (`PROFILE_END = 96`, CSRs `32–95`, `1,024` FFs instead of `2,048`, `2:1` read mux instead of `4:1`). All `96` CSRs (`0–95`) fit directly inside firmware `CSRR`/`CSRW`'s 7-bit address range (`0–127`).
+  - **Measured PnR impact:** instances `30,011 → 20,885` (**`-30.4%`**), pre-CTS utilization `56.0% → 44.7%`, GRT `Metal3` `103.6–107.6% → 58.09%` (**`0 / 0 / 0` overflow**), GRT wirelength `4.66–4.73 m → 2.39 m` (**`-48.7%`**), DRT Iter 0 `103,558 → 28,814` viols (**`-72.2%`**) in `10m 49s` (**`3.8×` faster**).
 - **16-deep cross-page `CALL`/`RET` stack:** `OP_SYS` sub-ops `5` (`CALL target`) and `6` (`RET`) push/pop 10-bit `{code_page, pc + 1}` entries with `FAULT_STACK` (`cause = 6`) on overflow/underflow and `FAULT_ILLEGAL` (`cause = 1`) on nonzero `RET` operand.
 - **Extension CSR map (`CSR 24–31`, accessible via both firmware `CSRR`/`CSRW` and host SPI/SWD):**
 
@@ -495,22 +624,62 @@ The implemented RTL in `rtl/` and `src/` extends the original `2 × 256×16` / 8
 | `25` | `CSR_NEXT_PAGE` | `[1:0]` `next_page` | Latched target page transferred on next taken `BR` or `CALL` |
 | `26` | `CSR_BRK_CTRL` | `[10]` `brk_en`, `[9:8]` `brk_page`, `[7:0]` `brk_pc` | Hardware breakpoint; pauses before retire, `brk_skip` lets `STEP`/`RUN` advance |
 | `27` | `CSR_TRIG_MASK` | `[7:0]` `trig_mask` | Programmable pin-change trigger feeding `BR EVENT` and IRQ `uo_out[1]` |
-| `28` | `CSR_TRACE_CTRL` | `[4]` clear, `[3:2]` mode, `[1]` wrap, `[0]` enable | Trace modes: `00` edges, `01` stalls, `10` every cycle, `11` edges \| stalls |
-| `29` | `CSR_TRACE_PTR` | `[15]` `trace_full`, `[9:0]` `trace_ptr` | Sample write pointer and full flag (read-only) |
+| `28` | `CSR_TRACE_CTRL` | `[7:6]` `ts_div`, `[5]` `ts_mode`, `[4]` clear, `[3:2]` mode, `[1]` wrap, `[0]` enable | Trace modes: `00` edges, `01` stalls, `10` every cycle, `11` edges \| stalls; `ts_mode=1` selects `{ts_delta[7:0], samples[7:0]}` |
+| `29` | `CSR_TRACE_PTR` | `[15]` `trace_full`, `[14]` `trace_ts_ovf`, `[9:0]` `trace_ptr` | Sample write pointer, full flag, and sticky timestamp-delta saturation flag (read-only) |
 | `30` | `CSR_TRACE_ADDR` | `[9:0]` `trace_read_addr` | Host read address into `trace_memory` |
-| `31` | `CSR_TRACE_DATA` | `[15:0]` `{pc[7:0], samples[7:0]}` | Synchronous trace readback (read-only) |
+| `31` | `CSR_TRACE_DATA` | `[15:0]` `{pc[7:0], samples[7:0]}` or `{ts_delta[7:0], samples[7:0]}` | Synchronous trace readback (read-only) |
 
-- **Current verification & PnR config:**
-  - `CLOCK_PERIOD: 40` ns (`25 MHz` slow-corner signoff target; `DRT_OPT_ITERS: 40`, `PL_TARGET_DENSITY_PCT: 50`).
-  - `make lint -Wall`: **0 warnings, 0 errors**.
-  - RTL UVM regression (`rtl/*.sv`): **301 / 301 PASS · `2,364,117` checks · `0` mismatches · `UVM_ERROR=0` · `UVM_FATAL=0`** (functional coverage: **`262 / 262` bins = `100.00%`** across `isa`, `faults`, `paging_mem`, `ext`, `streams`, `host_swd`).
-  - IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro-model regression (`src/*.sv` + `-DSYNTHESIS -DFUNCTIONAL`): **301 / 301 PASS · `2,364,117` checks · `0` mismatches**.
 - **Incremental Hardware Enhancements (Zero Extra SRAM):**
   - **Side-set GPIO (`OP_GPIO` `insn[1:0]` + `CSR 7[3:1]`):** Reuses reserved bits `insn[1]` (`SIDE_EN`) and `insn[0]` (`SIDE_VAL`) to drive an auxiliary pin (`side_pin` in `CSR 7[3:1]`) on the exact same clock edge as any GPIO/shift instruction, with ownership conflict detection (`FAULT_CONFLICT`), primary-pin priority on aliasing, and open-drain inheritance.
   - **Single-Word Timestamped Trace (`CSR 28[7:5]` + `CSR 29[14]`):** `CSR 28[5]` selects `{ts_delta[7:0], samples[7:0]}` instead of `{pc, samples}` (preserving 1024 single-cycle records), with a 2-bit prescaler in `CSR 28[7:6]` (`÷1 / ÷16 / ÷256 / ÷4096`), saturation at `8'hFF`, and sticky overflow flag `trace_ts_ovf` in `CSR 29[14]` (cleared via `CSR 28[4]`, `system_reset`, or `!reset_n`).
   - CDC/RDC hardening: 2-FF synchronizer on `ui_in[7:3]` before `CSR 13` readback (`ui_meta → ui_sync`) and immediate stream `freeze` on `brk_hit_out`.
   - Full top-down parameterization (`tb_top` → `protocol_asic` → child modules), `logic` + `assign` (zero `wire`), centralized `asic_pkg` enums/`PROF_*` offsets/pure helpers, and matching UVM `protocol_test_pkg`.
-  - Earlier 8-register baseline run `51831730511` (`CLOCK_PERIOD: 36` ns) cleared setup, hold, KLayout DRC, and LVS (only 6 routing DRC errors remained at `DRT_OPT_ITERS: 20`).
+
+### Final Signoff Snapshot (Run `51888566198` · Commit `a1582f7`)
+
+GitHub Actions workflow [`51888566198`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51888566198) completed cleanly: **`gds` PASS in 1h 15m 18s** · **`precheck` PASS in 8m 22s**. Full gate-level details are archived in [gls_simulation.md](gls_simulation.md).
+
+| Stage | Result |
+|---|---|
+| **RTL & Coverage** | `301/301` cases · `2,364,115` checks · `0` mismatches · **`262/262` (`100.00%`)** coverage bins |
+| **Formal LEC (`sequencer.sv`)** | Guarded SAT proof **`SUCCESS!`** (`41ff0ed` vs `a1582f7`, Yosys `0.72+113`, `-seq 4`, opcode-guarded `ram_addr`/`bus_data`/`operand_bit`, 28 other outputs unconditional) |
+| **Post-PnR GLS** | **`301/301` cases · `2,364,115` checks · `0` mismatches · `0` `UVM_ERROR` · `0` `UVM_FATAL`** (54 s runtime on `tt_um_jane_protocol_asic.v` + IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro model) |
+| **DRC / LVS / Precheck** | `0` Routing DRC · `0` KLayout DRC · `0` XOR · `0` Antenna (`0` nets, `0` pins) · `Circuits match uniquely.` · Precheck **PASS** |
+| **Utilization / Wirelength** | **`50.05%`** total (`37.17%` stdcell, `44.7%` pre-CTS / `20,885` instances / `521,360.0 µm²`) · **`1.937 m`** (`1,937,166 µm`) wirelength |
+| **GRT Congestion** | `Metal2`: `47.82%` · `Metal3`: **`58.09%`** · `Metal4`: `8.44%` · Total: **`40.29%` (`0 / 0 / 0` overflow)** |
+| **Detailed Routing (DRT)** | Converged `28,814 → 19,478 → 18,078 → 1,158 → 83 → 8 → 8 →` **`0`** (post-repair reroutes also converged to `0`) |
+
+**Multi-Corner Static Timing Analysis (Signoff Period: `40 ns` / `25 MHz`):**
+
+| Corner | Setup Slack | Implied Max Fmax | Hold Slack |
+|---|---:|---:|---:|
+| **Slow** (`1.08V`, `125°C`) | **`+2.98 ns`** (`2.9818 ns`) | **`~27.0 MHz`** | **`+0.596 ns`** (`0.5964 ns`) |
+| **Typical** (`1.20V`, `25°C`) | **`+14.01 ns`** (`14.0136 ns`) | **`~38.5 MHz`** | **`+0.280 ns`** (`0.2796 ns`) |
+| **Fast** (`1.32V`, `-40°C`) | **`+20.45 ns`** (`20.4468 ns`) | **`~51.1 MHz`** | **`+0.080 ns`** (`0.0805 ns`) |
+
+### Physical Layout & Real DEF-Extracted Block Map
+
+Generated directly from the passing **`tt_um_jane_protocol_asic.gds`** (`17,242 × 7,106` px = `10 px/µm` of the `1724.16 × 710.64 µm` `8×4` tile):
+
+![Real GDS layout render of tt_um_jane_protocol_asic](docs/images/gds_render.jpg)
+
+Overlay of **1,995 placed flip-flop/driver coordinates** extracted from `runs/wokwi/final/def/tt_um_jane_protocol_asic.def`:
+
+![Real DEF-backed physical block map of tt_um_jane_protocol_asic](docs/images/gds_blocks_real.png)
+
+| Block | Color | Mapped Drivers | Mean Position `(x, y)` µm | Core Cluster (`P10–P90` X / Y µm) |
+|---|---|---:|---|---|
+| **Profile Bank (`2×32`)** | Purple | `742` | `(1374.6, 437.9)` | `[1112, 1602]` / `[280, 601]` |
+| **Sequencer (16-bit CPU)** | Green | `603` | `(529.8, 441.7)` | `[87, 936]` / `[129, 654]` |
+| **Stream RX + CRC** | Cyan | `192` | `(1141.4, 318.9)` | `[855, 1323]` / `[129, 635]` |
+| **Debug & Trace Ctrl** | Rose | `125` | `(776.9, 476.3)` | `[557, 922]` / `[363, 620]` |
+| **Bit Engine / CRC** | Red | `102` | `(1141.1, 362.5)` | `[635, 1618]` / `[87, 662]` |
+| **Stream TX + CRC** | Blue | `87` | `(1125.5, 389.5)` | `[1007, 1295]` / `[174, 688]` |
+| **SWD Target** | Yellow | `66` | `(566.7, 655.9)` | `[471, 666]` / `[605, 688]` |
+| **SPI Host Port** | Orange | `62` | `(437.4, 603.8)` | `[405, 469]` / `[537, 673]` |
+| **GPIO Pin Bank** | Teal | `16` | `(451.5, 606.5)` | `[145, 709]` / `[476, 688]` |
+
+OpenROAD naturally placed **SPI Host Port** and **SWD Target** along the top Tiny Tapeout I/O pin rail, wrapped the **Sequencer** directly above `IMEM`/`DMEM`, parked **Debug & Trace Ctrl** directly over `TRACE`, and formed a clean **Stream RX/TX + Bit Engine/CRC** corridor between CPU/memory and the **Profile Bank** on the far right.
 
 ### Firmware enhancement: internal response capture
 

@@ -213,4 +213,14 @@ Chronological and categorized record of all major silicon, gate-level simulation
 - **Found in:** GitHub Actions GDS run `51872016598` (`dc01e4b`) — failed at Detailed Routing (`[ERROR DRT-0218] Guide is not connected to design`)
 - **Root Cause:** `Metal3` is the **only horizontal routing layer** on `ihp-sg13cmos5l`. Spreading the 3 SRAMs apart raised `Metal3` overflow from `30,504` (`103.55%`) to `46,368` (`107.55%`). Meanwhile, LibreLane's default `GRT_ADJUSTMENT` threw away **`34.09%`** (`107,778` of `316,166` original tracks), even though actual `Metal3` demand (`215k–224k`) is only **~68–71%** of real `Metal3` capacity.
 - **Fix:** Clustered the 3 SRAMs cleanly on the left inside `Core BBox` (`x = 24.0, 288.0, 552.0`, `y = 18.9`, exact `0.48`/`3.78`/`0.42` grids, keeping a contiguous `929.6 µm` right stdcell block) and set `"GRT_ADJUSTMENT": 0.15` to unlock ~47k `Metal3` tracks.
-- **Status:** Updated locally; pushing to re-run GDS.
+- **Status:** Cleared `GRT` and `DRT-0218`, then stalled in DRT (see BUG-27).
+
+### BUG-27 — `Metal3` DRT Saturation (~50k Violations, ~35–40 min/iter) from Sequencer Mux Bloat & 4 Profile Banks
+- **Where:** `rtl/sequencer.sv` (6 parallel 16:1 regfile read muxes + 4 writeback trees) and `rtl/protocol_asic.sv` (`NUM_PROFILES = 4`, 2,048 profile FFs + 512-bit 4:1 mux)
+- **Found in:** GitHub Actions GDS run `51874180557` (`658b422`, cancelled after 2h 02m) — Iter 0: `103,558` violations (`51,550` `Metal3`, `1.59 m` horizontal wire, `41m 22s`); Iter 1: `75,539` violations (`50,006` `Metal3`, `35m 21s`)
+- **Root Cause:** Yosys `stat` showed `sequencer` alone accounted for `1,990 / 4,329` cells (**46%**), `1,362 / 2,225` `$mux` (**61%**), and `123 / 140` `$pmux` (**88%**), while `protocol_asic` held `2,048` profile FFs driving a 512-bit 4:1 mux into 3 engines — saturating the single horizontal routing layer (`Metal3`).
+- **Fix (commit `a1582f7`):**
+  1. Refactored `sequencer.sv` to **2 shared read ports** (`rd_idx_a`/`rd_idx_b`, keeping `debug_data` for live reads) and **1 shared writeback port** (`wr_en`/`wr_idx`/`wr_data`).
+  2. Reduced **`NUM_PROFILES` from `4` → `2`** (`PROFILE_END = 96`, saving `1,024` FFs and shrinking the 512-bit mux from `4:1 → 2:1`).
+  - **Measured Yosys impact:** total cells `4,329 → 3,277` (**`-24.3%`**), `sequencer` `1,990 → 1,328` (**`-33.3%`**), `protocol_asic` `1,102 → 712` (**`-35.4%`**), `$mux` `2,225 → 1,535` (**`-31.0%`**), `$pmux` `140 → 47` (**`-66.4%`**), wire bits `33,180 → 25,240` (**`-23.9%`**).
+- **Status:** Verified (`301/301` RTL UVM + `262/262` `100.00%` coverage + `301/301` IHP `1024×16` macro model + Yosys/`slang`/Verilator `-Wall` clean); GDS run `a1582f7` launched.

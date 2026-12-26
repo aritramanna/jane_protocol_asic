@@ -56,7 +56,7 @@ Profile word 0 is the output mask. Word 1 selects TX in bits 2:0, RX in 6:4 and 
 
 ## SWD programming and debug
 
-The target shares the SPI loader's memory paths. Select SWD with UI4 high, use UI3 as SWCLK and connect a bidirectional probe to UIO7. Keep the unused SPI CS high. Make the selection with both clocks idle and the probe released. Allow at least five core clocks for the mode switch. Keep P7 free while debugging. UO3 indicates a suspended instruction stream. UI4 low gives firmware all eight pins.
+The target shares the SPI loader's memory paths. Select SWD with UI4 high, use UI3 as SWCLK and connect a bidirectional probe to UIO7. Keep the unused SPI CS high. Make the selection with both clocks idle and the probe released. Allow at least five core clocks for the mode switch. P7 is reserved for SWDIO while SWD is selected; P0–P6 remain available to protocol firmware. UI4 low gives firmware all eight pins. The `debug_p7_swd_mux` regression verifies P7 ownership in both modes and confirms P0 remains available.
 
 **Transport scope.** This is a custom single-drop SWD target with a lightweight debug access port. Use a host that can issue raw SWD transfers. It implements a fixed halfword window and a custom ID. Standard CoreSight discovery, banked AP selection, auto-increment, power-up negotiation and debugger plug-and-play support are outside this implementation. The packet shape follows [Arm's SWD interface description, figure 6](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Low_Pin-Count_Debug_Interfaces_for_Multi-device_Systems.pdf).
 

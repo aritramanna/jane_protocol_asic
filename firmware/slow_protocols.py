@@ -182,7 +182,7 @@ def ps2(s):
     peers = [(half, 0, 1) for half in s.rng.sample(range(1801, 3000), 6)]
     for half, corrupt, stop in directed + peers:
         data = s.rng.randrange(256)
-        parity = 1 ^ (data.bit_count() & 1) ^ corrupt
+        parity = 1 ^ (bin(data).count("1") & 1) ^ corrupt
         code = ["LDI R2,8", "WAIT FALL,P0", "GET P1,R1", "BR NZ,bad",
                 "again:", "WAIT FALL,P0", "IN P1", "DJNZ R2,again", "RXREAD R0",
                 "WAIT FALL,P0", "IN P1", "BR !PARITY,bad", "WAIT FALL,P0",
@@ -205,7 +205,7 @@ def swd(s):
     # A WAIT or FAULT terminates this demo after returning ownership.
     for read, ack, corrupt in [(1, 1, 0), (1, 1, 1), (0, 1, 0), (1, 2, 0), (1, 4, 0)]:
         payload = s.rng.getrandbits(32)
-        parity = (payload.bit_count() & 1) ^ corrupt
+        parity = (bin(payload).count("1") & 1) ^ corrupt
         request = [1, 0, read, 0, 0, read, 0, 1]
         code = [*constant("R1", payload & 65535), *constant("R2", payload >> 16),
                 *constant("R4", 1 << 13), f"LDI R0,{pack(request)}", "TXLOAD R0"]
