@@ -7,21 +7,21 @@
       "instances": {
         "core.instruction_memory.sram": {
           "location": [
-            120.0,
+            24.0,
             18.9
           ],
           "orientation": "FS"
         },
         "core.packet_memory.sram": {
           "location": [
-            696.0,
+            288.0,
             18.9
           ],
           "orientation": "FS"
         },
         "core.trace_memory.sram": {
           "location": [
-            1320.0,
+            552.0,
             18.9
           ],
           "orientation": "FS"
@@ -70,6 +70,7 @@
   "ERROR_ON_ILLEGAL_OVERLAPS": 0,
   "FP_SIZING": "absolute",
   "GRT_ALLOW_CONGESTION": 1,
+  "GRT_ADJUSTMENT": 0.15,
   "DRT_OPT_ITERS": 40,
   "FP_PDN_VPITCH": 44.96,
   "FP_PDN_VWIDTH": 2.1,

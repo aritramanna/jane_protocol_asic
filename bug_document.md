@@ -206,4 +206,11 @@ Chronological and categorized record of all major silicon, gate-level simulation
 - **Found in:** GitHub Actions GDS run `51856968363` (`0edd029`) — failed in 16.5 min at Detailed Routing (`[ERROR DRT-0218] Guide is not connected to design for net _23340_`)
 - **Root Cause:** Synthesis, Floorplan (`652,279.8 µm²` / **`56.0%`** core utilization, `30,011` instances), PDN (`ExtendPowerStripes` powered all 3 macros: 2/2/2 pairs each), Placement (`GPL` auto-adjusted `0.50 → 0.51`), and CTS all succeeded, but bunching the three `236.8 × 336.46 µm` SRAMs on the left half (`x = 20.0, 340.0, 660.0`, `83.2 µm` gaps, `y = 3.78` below `Core BBox` `yMin = 15.12`) choked `Metal3` at **`103.55%`** usage (**`30,504` overflow**, `4.66 m` wirelength) and produced a disconnected guide.
 - **Fix:** Spread the 3 macros evenly across the `1724.16 µm` die on exact routing/site/row grids inside `Core BBox` (`y = 18.9` = `5 × 3.78` = `45 × 0.42`; `x = 120.0, 696.0, 1320.0`, all exact multiples of `0.48`), opening **`339.2 µm`** and **`387.2 µm`** stdcell channels.
+- **Status:** Superseded by BUG-26 (spreading increased horizontal `Metal3` demand).
+
+### BUG-26 — Spreading Macros Worsened `Metal3` Overflow; Default `34%` `GRT_ADJUSTMENT` Starved `GRT`
+- **Where:** `src/config.json` (`GRT_ADJUSTMENT` and SRAM `location`)
+- **Found in:** GitHub Actions GDS run `51872016598` (`dc01e4b`) — failed at Detailed Routing (`[ERROR DRT-0218] Guide is not connected to design`)
+- **Root Cause:** `Metal3` is the **only horizontal routing layer** on `ihp-sg13cmos5l`. Spreading the 3 SRAMs apart raised `Metal3` overflow from `30,504` (`103.55%`) to `46,368` (`107.55%`). Meanwhile, LibreLane's default `GRT_ADJUSTMENT` threw away **`34.09%`** (`107,778` of `316,166` original tracks), even though actual `Metal3` demand (`215k–224k`) is only **~68–71%** of real `Metal3` capacity.
+- **Fix:** Clustered the 3 SRAMs cleanly on the left inside `Core BBox` (`x = 24.0, 288.0, 552.0`, `y = 18.9`, exact `0.48`/`3.78`/`0.42` grids, keeping a contiguous `929.6 µm` right stdcell block) and set `"GRT_ADJUSTMENT": 0.15` to unlock ~47k `Metal3` tracks.
 - **Status:** Updated locally; pushing to re-run GDS.
