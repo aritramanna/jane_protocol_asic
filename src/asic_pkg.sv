@@ -127,7 +127,7 @@ package asic_pkg;
     // current slot stable while either engine owns the serial datapath.
     typedef logic [511:0] profile_t;
 
-    // Hardwire unused bits to zero in all four banks. The register map
+    // Hardwire unused bits to zero in both banks. The register map
     // stays word-addressable without paying for unimplemented fields.
     function automatic logic [15:0] profile_mask(input logic [4:0] offset);
         case (offset)
@@ -153,15 +153,19 @@ package asic_pkg;
     );
         logic feedback;
         logic [31:0] shifted, width_mask;
-        width_mask = (32'hffff_ffff >> (32 - width));
-        if (right_shift) begin
-            feedback = state_in[0] ^ data_bit;
-            shifted = state_in >> 1;
+        if (width == 6'd0 || width > 6'd32) begin
+            crc_step = state_in;
         end else begin
-            feedback = state_in[width[4:0]-1'b1] ^ data_bit;
-            shifted = state_in << 1;
+            width_mask = (32'hffff_ffff >> (32 - width));
+            if (right_shift) begin
+                feedback = state_in[0] ^ data_bit;
+                shifted = state_in >> 1;
+            end else begin
+                feedback = state_in[width[4:0]-1'b1] ^ data_bit;
+                shifted = state_in << 1;
+            end
+            crc_step = (shifted ^ (feedback ? polynomial : 0)) & width_mask;
         end
-        crc_step = (shifted ^ (feedback ? polynomial : 0)) & width_mask;
     endfunction
     // SWD DP register read mux (pure helper used by swd_target).
     function automatic logic [31:0] dp_read(

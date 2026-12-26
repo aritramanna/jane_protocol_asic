@@ -880,3 +880,71 @@ def control(s):
         s.write(2, 30, 1)
         s.read(2, 31, (exp_hi << 8) | 0x03)
 
+    # 22) Post-signoff RTL audit regression tests (BUG-28 through BUG-33):
+    #     - BUG-28: Manchester RX period=4 rejected when correct!=0, accepted when correct=0
+    #     - BUG-29: RX_END_ZERO rejects tail=1 with period>=32768 (no 16-bit hang)
+    #     - BUG-30: Resync period wrap near 16'hFFFF rejected in stream_rx and bit_engine
+    #     - BUG-31: crc_step() preserves crc when width==0 or width>32 (no silent zero)
+    #     - BUG-32: stuff==1 rejected in both stream_tx and stream_rx (no infinite stuff loop)
+    #     - BUG-33: Non-Manchester RX rejects sample==0 (bit 0 starts at phase=1)
+    def rx_invalid_case(name, cfg):
+        s.start(name, ["START RX,0", "JOIN", "HALT"], config=profile(**cfg))
+        s.pins(12, drive=0, mask=0)
+        s.idle()
+        s.status(stream=True, error=1)
+        s.read(2, 20, 3)        # stream_error=1, stream_done=1
+
+    rx_invalid_case("stream_rx_manch_p4_correct_err",
+                    dict(code=2, period=4, correct=1, size=4, base=0, pins=0x10))
+    rx_invalid_case("stream_rx_tail_period_ovf_err",
+                    dict(code=0, period=32768, sample=16384, tail=1, size=4, base=0, pins=0x10))
+    rx_invalid_case("stream_rx_resync_period_max_err",
+                    dict(code=0, period=65535, sample=32768, correct=1, size=4, base=0, pins=0x10))
+    rx_invalid_case("stream_rx_stuff_one_err",
+                    dict(code=0, period=8, sample=4, stuff=1, size=4, base=0, pins=0x10))
+    rx_invalid_case("stream_rx_sample_zero_err",
+                    dict(code=0, period=8, sample=0, size=4, base=0, pins=0x10))
+
+    # BUG-28 positive boundary: Manchester RX period=4 with correct=0 succeeds cleanly.
+    s.start("stream_rx_manch_p4_fixed_ok",
+            ["NOP", "NOP", "START RX,0", "JOIN", "HALT"],
+            config=profile(code=2, period=4, correct=0, size=4, base=0, pins=0x210, trigger=2))
+    s.pins(8, drive=0, mask=0)
+    # Drive Manchester bits [1,0,1,0] (LSB first -> first_word = 0x0005) on P1 (bit 1) with P2 valid.
+    for val in [0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0]:
+        s.pins(1, drive=(val << 1) | 4, mask=0)
+    s.pins(12, drive=0, mask=0)
+    s.idle()
+    s.status(stream=True, error=0)
+    s.read(2, 20, 1)            # stream_done=1, stream_error=0
+    s.read(2, 21, 0x0005)       # first_word == 0b0101
+
+    # BUG-32 TX: stuff==1 rejected cleanly by stream_tx.
+    s.start("stream_tx_stuff_one_err",
+            ["START TX,0", "JOIN", "HALT"],
+            config=profile(code=0, period=8, stuff=1, size=8, base=0, mask=1),
+            memory={0: 0x00AA})
+    s.pins(12, drive=0, mask=0)
+    s.idle()
+    s.status(stream=True, error=1)
+    s.read(2, 20, 3)            # stream_error=1, stream_done=1
+
+    # BUG-30 bit_engine: period=65535, correct=10 triggers FAULT_CELL (cause=4).
+    s.start("bit_engine_resync_period_ovf_fault",
+            ["ARM 0", "HALT"],
+            config=profile(mask=1, pins=0x10, period=65535, sample=32768, correct=10))
+    s.pins(12, drive=0, mask=0)
+    s.idle(event=True)
+    s.status(cause=4)
+
+    # BUG-31 crc_step: width=33 preserves seeded CRC (never silently zeroes it).
+    s.start("bit_engine_crc_bad_width_safe",
+            ["CRCINIT", "LDI R0,1", "CRCBIT R0", "HALT"],
+            config=profile(crc=33, seed=0xABCD1234, poly=0x04C11DB7))
+    s.pins(12, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.read(2, 16, 0x1234)       # active_crc low word preserved
+    s.read(2, 17, 0xABCD)       # active_crc high word preserved
+
+

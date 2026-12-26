@@ -88,7 +88,13 @@ module stream_rx #(
                          {1'b0, cfg[(PROF_SIZE*DATA_W) +: 16]};
     assign invalid = cfg[(PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(PROF_SIZE*DATA_W) +: 16] == 0 ||
                      end_address > (DATA_W+1)'(1 << (ADDR_W + 4)) ||
-                     cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || coding == 3 || cfg[(PROF_PREFIX*DATA_W) +: 16] > 16 ||
+                     cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] ||
+                     (coding != 2 && cfg[(PROF_SAMPLE*DATA_W) +: 16] == 0) ||
+                     (coding == 2 && cfg[(PROF_PERIOD*DATA_W) +: 16] == 4 && cfg[(PROF_CORRECT*DATA_W) +: 16] != 0) ||
+                     (cfg[PROF_TAIL*DATA_W] && cfg[(PROF_PERIOD*DATA_W) +: 16] >= 16'd32768) ||
+                     (cfg[(PROF_CORRECT*DATA_W) +: 16] != 0 && cfg[(PROF_PERIOD*DATA_W) +: 16] == 16'hffff) ||
+                     cfg[(PROF_STUFF*DATA_W) +: 8] == 8'd1 ||
+                     coding == 3 || cfg[(PROF_PREFIX*DATA_W) +: 16] > 16 ||
                      (cfg[PROF_CHECK*DATA_W] && (width == 0 || width > 32));
     assign busy = state != RX_IDLE;
     assign length = (index + 7) >> 3;
@@ -205,7 +211,7 @@ module stream_rx #(
                     end
                 end
                 if (phase == quarter) first_half <= line;
-                if (sample_now) begin
+                if (sample_now && (index < cfg[(PROF_SIZE*DATA_W) +: 16] || pending)) begin
                     if ((coding == 2 && first_half == line) ||
                         (cfg[(PROF_CODE*DATA_W) + 2] && line == partner))
                         error <= 1;

@@ -12,8 +12,8 @@
 //                  zero-contention trace ring buffer (CSR 28-31).
 //               3. Exposes extension CSRs 24-31 (page select, next_page,
 //                  hardware breakpoint, pin-change trig_mask, trace control/
-//                  pointer/addr/data) plus four 32-word profile banks
-//                  (CSR 0x20-0x9F) masked via profile_mask().
+//                  pointer/addr/data) plus two 32-word profile banks
+//                  (CSR 0x20-0x5F) masked via profile_mask().
 //               4. Connects the sequencer, bit engine, TX/RX stream engines,
 //                  and shared pin bank to Tiny Tapeout ui_in/uo_out/uio pads.
 // Clock/Reset : clk, active-low rst_n gated with ena (via reset_controller).
@@ -420,7 +420,7 @@ module protocol_asic #(
     end
 
     // -------------------------------------------------------------------------
-    // Protocol configuration profile banks (CSR 0x20-0x9F, 4 x 32 words)
+    // Protocol configuration profile banks (CSR 0x20-0x5F, 2 x 32 words)
     // -------------------------------------------------------------------------
     for (genvar bank = 0; bank < NUM_PROFILES; bank++) begin : g_profile
         for (genvar word_id = 0; word_id < PROFILE_WORDS; word_id++) begin : g_word

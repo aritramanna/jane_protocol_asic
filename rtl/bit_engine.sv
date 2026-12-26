@@ -76,7 +76,8 @@ module bit_engine #(
     assign enables = started ? cfg[(PROF_MASK*DATA_W) +: 8] : 0;
     assign data = driven ? enables : 0;
     assign fault = armed && ((boundary && !cell_request) ||
-                   cfg[(PROF_SAMPLE*DATA_W) +: 16] == 0 || cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || cfg[(PROF_CORRECT*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] - cfg[(PROF_SAMPLE*DATA_W) +: 16]);
+                   cfg[(PROF_SAMPLE*DATA_W) +: 16] == 0 || cfg[(PROF_SAMPLE*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] || cfg[(PROF_CORRECT*DATA_W) +: 16] >= cfg[(PROF_PERIOD*DATA_W) +: 16] - cfg[(PROF_SAMPLE*DATA_W) +: 16] ||
+                   (cfg[(PROF_CORRECT*DATA_W) +: 16] != 0 && cfg[(PROF_PERIOD*DATA_W) +: 16] > 16'hffff - cfg[(PROF_CORRECT*DATA_W) +: 16]));
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin

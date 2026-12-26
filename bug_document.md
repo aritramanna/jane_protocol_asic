@@ -223,4 +223,73 @@ Chronological and categorized record of all major silicon, gate-level simulation
   1. Refactored `sequencer.sv` to **2 shared read ports** (`rd_idx_a`/`rd_idx_b`, keeping `debug_data` for live reads) and **1 shared writeback port** (`wr_en`/`wr_idx`/`wr_data`).
   2. Reduced **`NUM_PROFILES` from `4` → `2`** (`PROFILE_END = 96`, saving `1,024` FFs and shrinking the 512-bit mux from `4:1 → 2:1`).
   - **Measured Yosys impact:** total cells `4,329 → 3,277` (**`-24.3%`**), `sequencer` `1,990 → 1,328` (**`-33.3%`**), `protocol_asic` `1,102 → 712` (**`-35.4%`**), `$mux` `2,225 → 1,535` (**`-31.0%`**), `$pmux` `140 → 47` (**`-66.4%`**), wire bits `33,180 → 25,240` (**`-23.9%`**).
-- **Status:** Verified (`301/301` RTL UVM + `262/262` `100.00%` coverage + `301/301` IHP `1024×16` macro model + Yosys/`slang`/Verilator `-Wall` clean); GDS run `a1582f7` launched.
+- **Status:** **FIXED & SIGNED OFF** in GitHub Actions run **`51888566198`** (`a1582f7`): `gds` PASS (`1h 15m 18s`), `precheck` PASS (`8m 22s`), `20,885` instances, `50.05%` total util (`37.17%` stdcell, `44.7%` pre-CTS), GRT `Metal3` `58.09%` (`0/0/0` overflow), DRT converged `28,814 → 0`, `1.937 m` wirelength, `0` DRC/LVS/XOR/Antenna errors, STA clean at `40 ns` (`+2.98 ns` slow / `+14.01 ns` typ / `+20.45 ns` fast / `+80 ps` hold), guarded Yosys formal LEC `SUCCESS!` on `sequencer.sv`, and `301/301` post-PnR GLS PASS (`2,364,115` checks, `0` mismatches).
+
+---
+
+## 5. Final Deep Functional Audit Fixes (`BUG-28`–`BUG-34`)
+
+Identified during the line-by-line Extra-High RTL review and regression-verified on **both `rtl/*.sv` and `src/*.sv` (with IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro model)** across **`310/310` cases / `2,364,320` checks / `0` mismatches / `262/262` (`100.00%`) coverage bins**, plus `verilator --lint-only -Wall`, `slang 12.1.0`, and classic `Yosys 0.72+113` (`RC=0`, `$mux` `1,535 → 1,544`, `$pmux` `47 → 47`).
+
+### BUG-28 — Manchester RX Drops a Bit at `PROF_PERIOD == 4` with Resync Enabled
+- **Severity:** Medium
+- **Where:** `rtl/stream_rx.sv` / `src/stream_rx.sv` (`invalid`)
+- **Root Cause:** For `coding == 2` (Manchester) and `PROF_PERIOD == 4`, `midpoint = 2`, `quarter = 1`, `sample_now = (phase == 3)`. With `PROF_CORRECT != 0`, an early midpoint transition at `phase == 1` shrank `period` to `3`, ending the cell at `phase == 2` **before `phase == 3` ever fired**.
+- **Fix:** Added `(coding == 2 && cfg[(PROF_PERIOD*DATA_W) +: 16] == 4 && cfg[(PROF_CORRECT*DATA_W) +: 16] != 0)` to `invalid` (keeps `period == 4` with `correct == 0` valid).
+- **Tests:** `stream_rx_manch_p4_correct_err`, `stream_rx_manch_p4_fixed_ok`.
+- **Status:** Fixed and verified.
+
+### BUG-29 — `RX_END_ZERO` Hangs if `PROF_PERIOD >= 32768` with `PROF_TAIL = 1`
+- **Severity:** Medium
+- **Where:** `rtl/stream_rx.sv` / `src/stream_rx.sv` (`invalid`, `RX_END_ZERO`)
+- **Root Cause:** `invalid` checked only `PROF_PERIOD < 4`. In `RX_END_ZERO`, `phase + 1'b1 == PROF_PERIOD * 2` widened the RHS to 32 bits while `phase` is 16 bits (max `65536`), hanging for `PROF_PERIOD >= 32769`; `PROF_PERIOD + midpoint` also wrapped for `>= 43691`.
+- **Fix:** Added `(cfg[PROF_TAIL*DATA_W] && cfg[(PROF_PERIOD*DATA_W) +: 16] >= 16'd32768)` to `invalid`.
+- **Test:** `stream_rx_tail_period_ovf_err`.
+- **Status:** Fixed and verified.
+
+### BUG-30 — 16-bit `period` / `sample_at` Wrap Near `16'hFFFF` During Resync
+- **Severity:** Low-Medium
+- **Where:** `rtl/stream_rx.sv`, `rtl/bit_engine.sv` (and `src/` copies)
+- **Root Cause:** `PROF_PERIOD + 1'b1` (`stream_rx`) and `period + late_adjust` / `sample_at + late_adjust` (`bit_engine`) wrapped modulo `65536` when `PROF_PERIOD` approached `16'hFFFF` with `PROF_CORRECT != 0`.
+- **Fix:** Added `(cfg[(PROF_CORRECT*DATA_W) +: 16] != 0 && cfg[(PROF_PERIOD*DATA_W) +: 16] == 16'hffff)` to `stream_rx.invalid`, and `(cfg[(PROF_CORRECT*DATA_W) +: 16] != 0 && cfg[(PROF_PERIOD*DATA_W) +: 16] > 16'hffff - cfg[(PROF_CORRECT*DATA_W) +: 16])` to `bit_engine.fault`.
+- **Tests:** `stream_rx_resync_period_max_err`, `bit_engine_resync_period_ovf_fault`.
+- **Status:** Fixed and verified.
+
+### BUG-31 — `bit_engine` Missing `PROF_CRC` Width Guard (`width == 0 || width > 32`)
+- **Severity:** Low
+- **Where:** `rtl/asic_pkg.sv` / `src/asic_pkg.sv` (`crc_step()`)
+- **Root Cause:** `bit_engine` passed `PROF_CRC[5:0]` (`0..63`) directly to `crc_step()`. For `width > 32`, `32 - width` shifted right by a huge unsigned value, forcing `width_mask = 0` and silently zeroing `crc`.
+- **Fix:** Guarded `crc_step()` to return `state_in` unchanged when `width == 0 || width > 32` (zero combinational-loop risk for both armed and unarmed `bit_engine`).
+- **Test:** `bit_engine_crc_bad_width_safe`.
+- **Status:** Fixed and verified.
+
+### BUG-32 — Infinite Stuff-Bit Loop When `PROF_STUFF[7:0] == 1`
+- **Severity:** Medium
+- **Where:** `rtl/stream_tx.sv`, `rtl/stream_rx.sv` (and `src/` copies)
+- **Root Cause:** A stuffing run limit of `1` caused every physical bit in `stream_tx` to set `insert = 1` (never advancing `index`) and every bit in `stream_rx` to set `pending <= 1`.
+- **Fix:** Added `cfg[(PROF_STUFF*DATA_W) +: 8] == 8'd1` to `invalid` in both `stream_tx` and `stream_rx`.
+- **Tests:** `stream_tx_stuff_one_err`, `stream_rx_stuff_one_err`.
+- **Status:** Fixed and verified.
+
+### BUG-33 — Non-Manchester `stream_rx` Silently Dropped Bit 0 When `PROF_SAMPLE == 0`
+- **Severity:** Medium
+- **Where:** `rtl/stream_rx.sv` / `src/stream_rx.sv` (`invalid`)
+- **Root Cause:** `RX_ARM_RX → RX_RECEIVE` initializes `phase <= 1`, so `sample_now` (`phase == 0`) never fired on the first bit cell for non-Manchester profiles (`coding != 2`).
+- **Fix:** Added `(coding != 2 && cfg[(PROF_SAMPLE*DATA_W) +: 16] == 0)` to `stream_rx.invalid` (Manchester profiles still allow `PROF_SAMPLE == 0` since they sample at `midpoint + quarter`).
+- **Test:** `stream_rx_sample_zero_err`.
+- **Status:** Fixed and verified.
+
+### BUG-34 — `stream_rx` Post-Packet Drain Cell Flagged False Errors / Updated `pending` on Idle Bus
+- **Severity:** Medium-High (caught by `stream_rx_manch_p4_fixed_ok`)
+- **Where:** `rtl/stream_rx.sv:214` / `src/stream_rx.sv:213`
+- **Root Cause:** After receiving the last bit (`index == PROF_SIZE`), `stream_rx` stays in `RX_RECEIVE` for one extra drain cell so `ram_write` commits cleanly. During that idle cell, `sample_now` still executed—flagging bogus Manchester/differential `error <= 1` on idle bus levels (and allowing idle bits to set `pending <= 1` when `PROF_STUFF != 0`).
+- **Fix:** Guarded the sampling block with `if (sample_now && (index < cfg[(PROF_SIZE*DATA_W) +: 16] || pending))`.
+- **Test:** `stream_rx_manch_p4_fixed_ok` (`first_word == 0x0005`, `stream_error == 0`, `stream_done == 1`).
+- **Status:** Fixed and verified.
+
+### Minor Non-Bug Audit Notes (No Functional Impact)
+- `rtl/protocol_asic.sv:358-359`: `trace_ts_ovf` latches only when a `trace_write` stores a saturated `8'hFF` delta (not mid-idle if no subsequent trigger occurs before halt).
+- `rtl/bit_engine.sv:99`: `go || clear` does not reset `driven` or `previous` (`driven` is masked until `started = 1`; `previous` refreshes after 1 active cycle).
+- `rtl/sequencer.sv:449`: `go` resets `next_page <= code_page` (discards any pre-`go` host write to `CSR 25`).
+- `rtl/protocol_asic.sv:210`: While `ui_in[4] = 1` (SWD mode), `SWDIO` traffic on `uio_in[7]` still feeds `samples[7]`/`rising[7]`/`falling[7]`; software should keep `event_mask[7]`/`trig_mask[7]` cleared during SWD debug.
+- `slang -Weverything` / comment nits: signed/unsigned compare warnings on `ADDR_W'(CSR_*)` (safe for `0..127`), unused typedef `asic_pkg::profile_t`. (Stale `"four 32-word profile banks"` comments in `protocol_asic.sv` and `asic_pkg.sv` were cleaned up alongside `BUG-28`–`BUG-34`.)

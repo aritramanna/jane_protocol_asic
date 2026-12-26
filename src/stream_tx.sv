@@ -92,6 +92,7 @@ module stream_tx #(
                          {1'b0, cfg[(asic_pkg::PROF_SIZE*DATA_W) +: 16]};
     assign invalid = cfg[(asic_pkg::PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(asic_pkg::PROF_SIZE*DATA_W) +: 16] == 0 ||
                      end_address > (DATA_W+1)'(1 << (ADDR_W + 4)) ||
+                     cfg[(asic_pkg::PROF_STUFF*DATA_W) +: 8] == 8'd1 ||
                      (append_crc && (width == 0 || width > 32)) || coding == 3;
     assign busy = state != asic_pkg::TX_IDLE;
     assign ram_address = cfg[(asic_pkg::PROF_BASE*DATA_W) +: ADDR_W] +

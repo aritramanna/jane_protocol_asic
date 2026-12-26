@@ -93,6 +93,7 @@ module stream_tx #(
                          {1'b0, cfg[(PROF_SIZE*DATA_W) +: 16]};
     assign invalid = cfg[(PROF_PERIOD*DATA_W) +: 16] < 4 || cfg[(PROF_SIZE*DATA_W) +: 16] == 0 ||
                      end_address > (DATA_W+1)'(1 << (ADDR_W + 4)) ||
+                     cfg[(PROF_STUFF*DATA_W) +: 8] == 8'd1 ||
                      (append_crc && (width == 0 || width > 32)) || coding == 3;
     assign busy = state != TX_IDLE;
     assign ram_address = cfg[(PROF_BASE*DATA_W) +: ADDR_W] +
