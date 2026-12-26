@@ -144,12 +144,17 @@ module sequencer #(
     logic [REG_IDX_W-1:0]   mem_base;
     logic [MEM_OFF_W-1:0]   mem_off;
     logic [PIN_IDX_W-1:0]   wait_pin;
-    logic [NUM_REGS-1:0]    dst_sel;
     logic [NUM_PINS-1:0]    pin_sel;
     logic [NUM_PINS-1:0]    side_sel;
     logic                   side_en;
     logic                   side_val;
-    logic [DATA_W-1:0]      dst_value;
+    logic [REG_IDX_W-1:0]   rd_idx_a;
+    logic [REG_IDX_W-1:0]   rd_idx_b;
+    logic [DATA_W-1:0]      rd_val_a;
+    logic [DATA_W-1:0]      rd_val_b;
+    logic                   wr_en;
+    logic [REG_IDX_W-1:0]   wr_idx;
+    logic [DATA_W-1:0]      wr_data;
     logic                   pin_sample;
     logic [DATA_W-1:0]      imm;
     logic [AGE_W-1:0]       target_age;
@@ -183,7 +188,7 @@ module sequencer #(
     assign wait_pin    = insn[7 +: PIN_IDX_W];
     assign imm         = {{(DATA_W-IMM_W){insn[IMM_W-1]}}, insn[IMM_W-1:0]};
     assign target_age  = {{(AGE_W-DELAY_W){1'b0}}, insn[DELAY_W-1:0]};
-    assign address_sum = {1'b0, regs[mem_base]} +
+    assign address_sum = {1'b0, rd_val_b} +
                          {{(DATA_W+1-MEM_OFF_W){1'b0}}, mem_off};
     assign tx_bit      = msb_first ? tx[15] : tx[0];
     assign pending     = |((rising | falling) & (event_mask | trig_mask));
@@ -204,28 +209,31 @@ module sequencer #(
     assign halt        = op == OP_SYS && insn[11:8] == 0;
 
     // -------------------------------------------------------------------------
-    // One-hot destination register and GPIO pin decode
-    // Decode once so binary bits do not fan out into separate muxes across
-    // the sequencer.
+    // Shared 2-read-port register file and one-hot GPIO pin decode.
+    // Collapsing 6 parallel 16:1 read muxes into 2 shared ports cuts mux area
+    // and horizontal Metal3 routing congestion substantially.
     // -------------------------------------------------------------------------
     always_comb begin
-        dst_sel = '0;
-        dst_sel[dst] = 1'b1;
+        case (op)
+            OP_MEM, OP_CSR: rd_idx_a = mem_reg;
+            OP_ADDI, OP_DJNZ, OP_LHI: rd_idx_a = imm_reg;
+            default: rd_idx_a = dst;
+        endcase
+        rd_idx_b = (op == OP_MEM) ? mem_base : src;
+        rd_val_a = regs[rd_idx_a];
+        rd_val_b = regs[rd_idx_b];
         pin_sel = '0;
         pin_sel[pin] = 1'b1;
         side_sel = '0;
         side_sel[side_pin] = 1'b1;
-        dst_value = '0;
-        for (int i = 0; i < NUM_REGS; i++)
-            dst_value |= regs[i] & {DATA_W{dst_sel[i]}};
         pin_sample = 1'b0;
         for (int i = 0; i < NUM_PINS; i++)
             pin_sample |= samples[i] & pin_sel[i];
     end
 
     assign ram_addr = address_sum[DMEM_ADDR_W-1:0];
-    assign bus_data = regs[mem_reg];
-    assign operand_bit = dst_value[0];
+    assign bus_data = rd_val_a;
+    assign operand_bit = rd_val_a[0];
     assign cell_request = running && !pause_req && op == OP_BIT && fn == 1 && armed;
     assign ram_write = retire && op == OP_MEM && insn[11];
     assign csr_write = retire && op == OP_CSR && insn[11];
@@ -241,15 +249,78 @@ module sequencer #(
     // -------------------------------------------------------------------------
     always_comb begin
         case (fn)
-            0: alu = {1'b0, regs[src]};
-            1: alu = {1'b0, dst_value} + {1'b0, regs[src]};
-            2, 6: alu = {1'b0, dst_value} - {1'b0, regs[src]};
-            3: alu = {1'b0, dst_value & regs[src]};
-            4: alu = {1'b0, dst_value | regs[src]};
-            5: alu = {1'b0, dst_value ^ regs[src]};
-            default: alu = {1'b0, ~regs[src]};
+            0: alu = {1'b0, rd_val_b};
+            1: alu = {1'b0, rd_val_a} + {1'b0, rd_val_b};
+            2, 6: alu = {1'b0, rd_val_a} - {1'b0, rd_val_b};
+            3: alu = {1'b0, rd_val_a & rd_val_b};
+            4: alu = {1'b0, rd_val_a | rd_val_b};
+            5: alu = {1'b0, rd_val_a ^ rd_val_b};
+            default: alu = {1'b0, ~rd_val_b};
         endcase
-        if (op == OP_ADDI) alu = {1'b0, regs[imm_reg]} + {1'b0, imm};
+        if (op == OP_ADDI) alu = {1'b0, rd_val_a} + {1'b0, imm};
+    end
+
+    // Single shared register-file writeback port (at most one GPR writes/cycle).
+    always_comb begin
+        wr_en   = 1'b0;
+        wr_idx  = dst;
+        wr_data = alu[DATA_W-1:0];
+        if (retire) begin
+            case (op)
+                OP_LDI: begin
+                    wr_en   = 1'b1;
+                    wr_idx  = imm_reg;
+                    wr_data = {{(DATA_W-IMM_W){1'b0}}, insn[IMM_W-1:0]};
+                end
+                OP_LHI: begin
+                    wr_en   = 1'b1;
+                    wr_idx  = imm_reg;
+                    wr_data = {insn[IMM_W-1:0], rd_val_a[IMM_W-1:0]};
+                end
+                OP_ADDI: begin
+                    wr_en   = 1'b1;
+                    wr_idx  = imm_reg;
+                    wr_data = alu[DATA_W-1:0];
+                end
+                OP_DJNZ: begin
+                    wr_en   = 1'b1;
+                    wr_idx  = imm_reg;
+                    wr_data = rd_val_a - 1'b1;
+                end
+                OP_ALU: if (fn != 6) begin
+                    wr_en   = 1'b1;
+                    wr_idx  = dst;
+                    wr_data = alu[DATA_W-1:0];
+                end
+                OP_GPIO: if (fn == 5) begin
+                    wr_en   = 1'b1;
+                    wr_idx  = src;
+                    wr_data = {15'b0, pin_sample};
+                end
+                OP_SHIFT: case (fn)
+                    1: begin wr_en = 1'b1; wr_data = rx; end
+                    4: begin wr_en = 1'b1; wr_data = rd_val_a << 1; end
+                    5: begin wr_en = 1'b1; wr_data = rd_val_a >> 1; end
+                    7: begin wr_en = 1'b1; wr_data = {15'b0, parity}; end
+                    default: ;
+                endcase
+                OP_CSR: if (!insn[11]) begin
+                    wr_en   = 1'b1;
+                    wr_idx  = mem_reg;
+                    wr_data = csr_data;
+                end
+                OP_MEM: if (!insn[11]) begin
+                    wr_en   = 1'b1;
+                    wr_idx  = mem_reg;
+                    wr_data = ram_data;
+                end
+                OP_BIT: begin
+                    if (fn == 6) begin wr_en = 1'b1; wr_data = {15'b0, sample_bit}; end
+                    if (fn == 7) begin wr_en = 1'b1; wr_data = {8'b0, run_length}; end
+                end
+                default: ;
+            endcase
+        end
     end
 
     // -------------------------------------------------------------------------
@@ -320,7 +391,7 @@ module sequencer #(
                 next_pc = insn[7:0];
                 next_imem_addr = {next_page, insn[7:0]};
             end
-            if (op == OP_DJNZ && regs[imm_reg] != 1) begin // DJNZ (same page)
+            if (op == OP_DJNZ && rd_val_a != 1) begin // DJNZ (same page)
                 next_pc = insn[7:0];
                 next_imem_addr = {code_page, insn[7:0]};
             end
@@ -465,9 +536,7 @@ module sequencer #(
                         end
                     end
                     OP_BR: if (conditions[insn[11:8]]) code_page <= next_page;
-                    OP_LDI: regs[imm_reg] <= {{(DATA_W-IMM_W){1'b0}}, insn[IMM_W-1:0]};
                     OP_ALU, OP_ADDI: begin
-                        if (op == OP_ADDI) regs[imm_reg] <= alu[DATA_W-1:0];
                         zero <= alu[DATA_W-1:0] == '0;
                         if (op == OP_ADDI || fn == 1) carry <= alu[DATA_W];
                         else if (fn == 2 || fn == 6) carry <= ~alu[DATA_W];
@@ -489,17 +558,14 @@ module sequencer #(
                                     0: gpio_data[i] <= 0;
                                     1: gpio_data[i] <= 1;
                                     3: gpio_data[i] <= !gpio_data[i];
-                                    4: gpio_data[i] <= regs[src][0];
+                                    4: gpio_data[i] <= rd_val_b[0];
                                     6: gpio_data[i] <= tx_bit;
                                     default: ;
                                 endcase
                             end
                         end
                         case (fn)
-                            5: begin
-                                regs[src] <= {15'b0, pin_sample};
-                                zero <= !pin_sample;
-                            end
+                            5: zero <= !pin_sample;
                             6: begin
                                 tx <= msb_first ? tx << 1 : tx >> 1;
                                 parity <= parity ^ tx_bit;
@@ -513,46 +579,20 @@ module sequencer #(
                         endcase
                     end
                     OP_AT: if (age > target_age) late <= 1;
-                    OP_DJNZ: regs[imm_reg] <= regs[imm_reg] - 1'b1;
                     OP_SHIFT: case (fn)
-                        0: tx <= dst_value;
+                        0: tx <= rd_val_a;
                         2: rx <= 0;
                         3: parity <= 0;
                         4, 5: begin
-                            carry <= fn == 4 ? dst_value[15] : dst_value[0];
-                            zero <= fn == 4 ? dst_value[14:0] == 0 : dst_value[15:1] == 0;
+                            carry <= fn == 4 ? rd_val_a[15] : rd_val_a[0];
+                            zero <= fn == 4 ? rd_val_a[14:0] == 0 : rd_val_a[15:1] == 0;
                         end
-                        7: ; // Register write is decoded below.
-                        default: ; // CRCBIT is handled by the bit engine.
+                        default: ; // CRCBIT handled by bit engine; GPR writes below.
                     endcase
-                    OP_CSR: begin
-                        if (!insn[11]) regs[mem_reg] <= csr_data;
-                        else if (set_next_page) next_page <= cfg_next_page;
-                    end
-                    OP_MEM: if (!insn[11]) regs[mem_reg] <= ram_data;
-                    OP_LHI: regs[imm_reg][DATA_W-1:IMM_W] <= insn[IMM_W-1:0];
+                    OP_CSR: if (insn[11] && set_next_page) next_page <= cfg_next_page;
                     default: ;
                 endcase
-                // Keep register writes local to each decoded destination.
-                for (int i = 0; i < NUM_REGS; i++) begin
-                    if (dst_sel[i]) begin
-                        case (op)
-                            OP_ALU: if (fn != 6) regs[i] <= alu[DATA_W-1:0];
-                            OP_SHIFT: case (fn)
-                                1: regs[i] <= rx;
-                                4: regs[i] <= dst_value << 1;
-                                5: regs[i] <= dst_value >> 1;
-                                7: regs[i] <= {15'b0, parity};
-                                default: ;
-                            endcase
-                            OP_BIT: begin
-                                if (fn == 6) regs[i] <= {15'b0, sample_bit};
-                                if (fn == 7) regs[i] <= {8'b0, run_length};
-                            end
-                            default: ;
-                        endcase
-                    end
-                end
+                if (wr_en) regs[wr_idx] <= wr_data;
             end
             if (pin_clear) begin
                 gpio_data <= 0;

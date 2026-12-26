@@ -469,12 +469,12 @@ def debug(s):
     d.write(CSR + 2*25, 0x0001)
     d.read(CSR + 2*24, 0x001B)
     d.write(CSR + 2*24, 0x0000)
-    # Representative profile bank R/W & mask checks (slots 0..3)
+    # Representative profile bank R/W & mask checks (slots 0..1)
     for csr_addr, wr_val, exp_val in [
-        (32,  0xFFFF, 0x00FF),          # slot 0 PROF_MASK (8-bit)
-        (40,  0xFFFF, 0x03FF),          # slot 0 PROF_BASE (10-bit)
-        (39,  0xFFFF, 0x0000),          # slot 0 reserved word 7 (masked to 0)
-        (159, 0xA55A, 0xA55A),          # slot 3 PROF_LIMIT (16-bit)
+        (32, 0xFFFF, 0x00FF),           # slot 0 PROF_MASK (8-bit)
+        (40, 0xFFFF, 0x03FF),           # slot 0 PROF_BASE (10-bit)
+        (39, 0xFFFF, 0x0000),           # slot 0 reserved word 7 (masked to 0)
+        (95, 0xA55A, 0xA55A),           # slot 1 PROF_LIMIT (16-bit)
     ]:
         d.write(CSR + 2*csr_addr, wr_val)
         d.read(CSR + 2*csr_addr, exp_val)
@@ -482,9 +482,9 @@ def debug(s):
     for ro_csr in [1, 2, 3, *range(9, 24), 29, 31]:
         d.write(CSR + 2*ro_csr, 0x55AA, ack=ERROR)
     d.read(CSR + 2*29, 0x0000)          # TRACE_PTR unaffected by rejected write
-    # Unmapped CSR past PROFILE_END (160) must reject both write and read
-    d.write(CSR + 2*160, 0x1234, ack=ERROR)
-    d.read(CSR + 2*160, 0, ack=ERROR)
+    # Unmapped CSR past PROFILE_END (96) must reject both write and read
+    d.write(CSR + 2*96, 0x1234, ack=ERROR)
+    d.read(CSR + 2*96, 0, ack=ERROR)
 
     # All 4 IMEM pages (0->1->2->3->2->1->0) plus local BR immediately after RET
     # proves Page 3 works and RET restores next_page alongside code_page.

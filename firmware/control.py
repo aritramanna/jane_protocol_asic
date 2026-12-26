@@ -8,7 +8,7 @@ def control(s):
     s.read(2, 6, 0x45)
     s.row("partial", 0x01FFBEEF)  # CS raised after the first 31 clocks
     s.read(1, 255, 0x1234)
-    for slot in range(4):
+    for slot in range(2):
         addr = (slot+1)*32 + 31
         s.write(2, addr, 0x8000 | slot)
         s.read(2, addr, 0x8000 | slot)

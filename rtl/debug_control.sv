@@ -25,7 +25,7 @@ module debug_control #(
     parameter int NUM_RESETS   = 5,
     parameter int NUM_REGS     = 16,
     parameter int REGS_BASE    = 32'h0000_0100,
-    parameter int PROFILE_END  = 160
+    parameter int PROFILE_END  = 96
 ) (
     input  logic [DEBUG_ADDR_W-1:0] address,
     input  logic [DATA_W-1:0]       host_read,

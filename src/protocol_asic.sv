@@ -41,7 +41,7 @@ module protocol_asic #(
     parameter int CAUSE_W       = 8,
     parameter int MSG_W         = 8,
     parameter int AGE_W         = 16,
-    parameter int NUM_PROFILES  = 4,
+    parameter int NUM_PROFILES  = 2,
     parameter int PROFILE_WORDS = 32,
     parameter int CRC_W         = 32,
     parameter int SPACE_W       = 2,
@@ -50,7 +50,7 @@ module protocol_asic #(
     parameter int NUM_RESETS    = 5,
     parameter int DEBUG_ADDR_W  = 16,
     parameter int REGS_BASE     = 32'h0000_0100,
-    parameter int PROFILE_END   = 160
+    parameter int PROFILE_END   = 96
 ) (
     input  logic                clk,
     input  logic                rst_n,
@@ -177,8 +177,8 @@ module protocol_asic #(
     assign csr_addr = running ?
         {{(ADDR_W-CSR_ADDR_W){1'b0}}, insn[CSR_ADDR_W-1:0]} :
         address;
-    // Profile space starts at 0x20. Two-bit subtraction wraps slot 3 at 0x80.
-    assign config_slot = csr_addr[6:5] - 2'd1;
+    // Profile space starts at 0x20 (slot 0: 32..63, slot 1: 64..95).
+    assign config_slot = csr_addr[6] ? 1'b1 : 1'b0;
     assign write_value = running ? bus_data : host_data;
     // A suspended stream keeps ownership until completion or explicit abort.
     assign host_config_write = host_write && space == 2 && !stream_busy && !armed;
@@ -372,11 +372,11 @@ module protocol_asic #(
                 end
             end
             if (launch) begin
-                slot <= insn[10:9];
+                slot <= insn[9 +: $clog2(NUM_PROFILES)];
                 receiving <= insn[11];
                 last_stream <= 1;
             end else if (arm || go || cpu_clear) begin
-                slot <= (go || cpu_clear) ? 0 : insn[1:0];
+                slot <= (go || cpu_clear) ? '0 : insn[$clog2(NUM_PROFILES)-1:0];
                 last_stream <= 0;
             end
             if (config_write) begin
@@ -471,7 +471,7 @@ module protocol_asic #(
             ADDR_W'(asic_pkg::CSR_TRACE_PTR): csr_data = {trace_full, trace_ts_ovf, {(DATA_W-TRACE_ADDR_W-2){1'b0}}, trace_ptr};
             ADDR_W'(asic_pkg::CSR_TRACE_ADDR): csr_data = {{(DATA_W-TRACE_ADDR_W){1'b0}}, trace_read_addr};
             ADDR_W'(asic_pkg::CSR_TRACE_DATA): csr_data = trace_data;
-            default: csr_data = (csr_addr >= 32 && csr_addr < 160) ?
+            default: csr_data = (csr_addr >= 32 && csr_addr < ADDR_W'(PROFILE_END)) ?
                 profiles[config_slot][(csr_addr[4:0]*16) +: 16] : 16'b0;
         endcase
         case (space)

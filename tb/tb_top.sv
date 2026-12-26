@@ -43,7 +43,7 @@ module tb_top;
         .CAUSE_W(8),
         .MSG_W(8),
         .AGE_W(16),
-        .NUM_PROFILES(4),
+        .NUM_PROFILES(2),
         .PROFILE_WORDS(32),
         .CRC_W(32),
         .SPACE_W(2),
@@ -52,7 +52,7 @@ module tb_top;
         .NUM_RESETS(5),
         .DEBUG_ADDR_W(16),
         .REGS_BASE(32'h0000_0100),
-        .PROFILE_END(160)
+        .PROFILE_END(96)
     ) dut (
         .clk, .rst_n(bus.rst_n), .ena(1'b1),
         .ui_in(bus.host), .uo_out(bus.reply),
