@@ -200,3 +200,10 @@ Chronological and categorized record of all major silicon, gate-level simulation
 - **Root Cause:** Tiny Tapeout `tt-gds-action@ttihp27a` (LibreLane) parses `src/*.sv` with classic Yosys (`read_verilog -sv`), not `yosys-slang`. Classic Yosys rejects `import asic_pkg::*;` inside module bodies.
 - **Fix:** Removed `import asic_pkg::*;` from the 6 `src/*.sv` synthesis copies and qualified package references with `asic_pkg::` (matching earlier commit `7b3af09`), leaving `rtl/*.sv` clean.
 - **Status:** Fixed and verified (`yosys 0.72+113` `read_verilog -sv -DSYNTHESIS; hierarchy -check; proc; check -assert`: **RC=0**; `slang 12.1.0`: **0 errors, 0 warnings**).
+
+### BUG-25 — `Metal3` Congestion & `DRT-0218` Disconnected Guide on `3 × 1024×16` Floorplan
+- **Where:** `src/config.json` (SRAM macro `location`)
+- **Found in:** GitHub Actions GDS run `51856968363` (`0edd029`) — failed in 16.5 min at Detailed Routing (`[ERROR DRT-0218] Guide is not connected to design for net _23340_`)
+- **Root Cause:** Synthesis, Floorplan (`652,279.8 µm²` / **`56.0%`** core utilization, `30,011` instances), PDN (`ExtendPowerStripes` powered all 3 macros: 2/2/2 pairs each), Placement (`GPL` auto-adjusted `0.50 → 0.51`), and CTS all succeeded, but bunching the three `236.8 × 336.46 µm` SRAMs on the left half (`x = 20.0, 340.0, 660.0`, `83.2 µm` gaps, `y = 3.78` below `Core BBox` `yMin = 15.12`) choked `Metal3` at **`103.55%`** usage (**`30,504` overflow**, `4.66 m` wirelength) and produced a disconnected guide.
+- **Fix:** Spread the 3 macros evenly across the `1724.16 µm` die on exact routing/site/row grids inside `Core BBox` (`y = 18.9` = `5 × 3.78` = `45 × 0.42`; `x = 120.0, 696.0, 1320.0`, all exact multiples of `0.48`), opening **`339.2 µm`** and **`387.2 µm`** stdcell channels.
+- **Status:** Updated locally; pushing to re-run GDS.
