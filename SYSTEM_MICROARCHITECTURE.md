@@ -2,7 +2,7 @@
 
 **Top-Level Design:** `tt_um_jane_protocol_asic` (`protocol_asic`)  
 **Target Process / Platform:** IHP 130 nm CMOS5L (`ihp-sg13cmos5l`) · Tiny Tapeout `8×4` macro (`1724.16 × 710.64 µm`)  
-**Signed-Off RTL Commit:** `124cf2a` · **CI Signoff Run:** [`51958369197`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51958369197) (`25 MHz` nominal, `2,071` FFs, `3 × 1024×16` SRAM macros)
+**Last Completed CI Signoff Run:** [`51958369197`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51958369197) (`124cf2a`, `25 MHz` baseline) · **Current RTL Revision:** 2-stage `IF|EX` pipeline, `40 MHz` (`25 ns`) target, `2 × 1024×16` + `1 × 512×32` SRAM macros (`6 KB`)
 
 ---
 
@@ -71,7 +71,7 @@ Backing both tiers are **three dedicated single-port `1024×16` IHP SRAM macros*
 
 ![Programmable Protocol Generator ASIC — Top-Level Architecture Block Diagram](docs/images/architecture_block_diagram.jpg)
 
-*Color-coded system architecture showing Host Control & Debug (`SPI` / `SWD` / `HAP` / `reset_controller`), Memory Subsystem (`3 × 1024×16` SRAM: `IMEM`, `DMEM`, `TRACE`), 16-bit Programmable Sequencer (`R0–R15`, ALU, `CALL`/`RET` stack, timers, side-set GPIO), Programmable Serial Datapath (`bit_engine`, `stream_tx`, `stream_rx`, CRC-1..32, line coding, stuffing, SJW phase tracking), Pin Interface (`P0–P7`, open-drain, 2-FF sync), and Trace Capture.*
+*Color-coded system architecture showing Host Control & Debug (`SPI` / `SWD` / `HAP` / `reset_controller`), Memory Subsystem (`2 × 1024×16` `IMEM`/`DMEM` + `1 × 512×32` `TRACE` SRAM), 16-bit 2-stage Programmable Sequencer (`R0–R15`, ALU, `CALL`/`RET` stack, timers, side-set GPIO), Programmable Serial Datapath (`bit_engine`, `stream_tx`, `stream_rx`, CRC-1..32, line coding, stuffing, SJW phase tracking), Pin Interface (`P0–P7`, open-drain, 2-FF sync), and Trace Capture.*
 
 ---
 
@@ -121,9 +121,9 @@ Because Tiny Tapeout provides 8 dedicated inputs (`ui_in`), 8 dedicated outputs 
 
 ## 3. Memory Subsystem & Arbitration Micro-Architecture
 
-### 3.1 Single-Port IHP SRAM Wrapper (`word_ram`)
+### 3.1 Single-Port IHP SRAM Wrappers (`word_ram`, `trace_ram`)
 
-All `6 KB` of on-chip RAM (`3 × 1024 × 16` bits) uses the IHP SG13CMOS5L foundry SRAM macro `RM_IHPSG13_1P_1024x16_c2_bm_bist`, wrapped in [src/word_ram.sv](file:///Users/aritramanna/Downloads/jane_protocol_asic/src/word_ram.sv).
+All `6 KB` of on-chip RAM uses IHP SG13CMOS5L foundry SRAM macros: `IMEM` and `DMEM` use `RM_IHPSG13_1P_1024x16_c2_bm_bist` (`2 × 1024 × 16`, wrapped in [src/word_ram.sv](file:///Users/aritramanna/Downloads/jane_protocol_asic/src/word_ram.sv)), and `TRACE` uses `RM_IHPSG13_1P_512x32_c2_bm_bist` (`1 × 512 × 32`, wrapped in [src/trace_ram.sv](file:///Users/aritramanna/Downloads/jane_protocol_asic/src/trace_ram.sv)).
 
 - **Critical Read Latency Rule:** Inside the physical IHP SRAM macro, `A_DOUT` is **already registered on `posedge A_CLK`** when `A_REN=1, A_WEN=0`, and retains its last read value on writes (`A_WEN=1, A_REN=0`). Adding a second flip-flop stage in RTL would create a **2-cycle read latency** (an actual pre-signoff GLS bug fixed before freeze) and break single-cycle instruction fetch and 1-cycle `LD` stall resolution.
 - **No Hardware Reset on Array Storage:** SRAM bitcells power up unknown (`X` in GLS until written). Software or the host loader must initialize every instruction word and packet buffer entry before reading it.
@@ -150,10 +150,10 @@ flowchart TB
         D_DATA --> D_MEM
     end
 
-    subgraph TRACE_ARB["Trace SRAM Arbiter (Zero CPU Contention)"]
+    subgraph TRACE_ARB["Trace SRAM Arbiter (512 x 32, Zero CPU Contention)"]
         T_WE["WE = running && trace_en && (!trace_full || trace_wrap) && trace_trig"]
-        T_ADDR["Addr Mux:\ntrace_write ? trace_ptr : trace_read_addr"]
-        T_DATA["WData Mux:\ntrace_ts_mode ? {trace_ts_delta, samples} : {pc, samples}"]
+        T_ADDR["Addr Mux:\ntrace_write ? trace_ptr[8:0] : trace_read_addr[9:1]"]
+        T_DATA["WData:\n{trace_ts[15:0], pc[7:0], samples[7:0]}"]
         T_MEM[("TRACE SRAM")]
         T_WE --> T_MEM
         T_ADDR --> T_MEM
@@ -498,13 +498,12 @@ Both `NUM_PROFILES = 2` profile banks total `2 × 32 × 16` = `1,024` bit positi
   - When `owned[i] == 1`, hardware `engine_data[i]`/`engine_oe[i]` drives pad `i`; if CPU `OP_GPIO` tries to write or side-set an `owned` pin, `sequencer` cleanly catches `FAULT_CONFLICT`.
   - Open-drain (`open_drain = CSR 6[7:0]`): `pad_out = value & ~open_drain` and `pad_oe = running ? enables & ~(value & open_drain) : 0`. Writing `1` to an open-drain pin releases `pad_oe` to High-Z (`0`) instead of driving VDD, allowing external pull-ups and multi-device wired-AND (critical for I²C and CAN!).
 
-#### Hardware Trace Controller ([protocol_asic.sv:198-210](file:///Users/aritramanna/Downloads/jane_protocol_asic/rtl/protocol_asic.sv#L198-L210) & [L355-L374](file:///Users/aritramanna/Downloads/jane_protocol_asic/rtl/protocol_asic.sv#L355-L374))
-Records up to `1,024` 16-bit snapshots into dedicated Trace SRAM without stalling the core:
+#### Hardware Trace Controller ([protocol_asic.sv](file:///Users/aritramanna/Downloads/jane_protocol_asic/rtl/protocol_asic.sv))
+Records up to `512` full `32`-bit snapshots (`{trace_ts[15:0], pc[7:0], samples[7:0]}`) in **1 cycle** with zero back-to-back drops and without stalling the core:
 - **Trigger Modes (`CSR 28[3:2]`):** `0` = Pin transitions (`samples != prev_samples`), `1` = CPU Stall cycles (`stall_out`), `2` = Every running cycle, `3` = Pin edge OR Stall.
-- **Wrap Mode (`CSR 28[1]`):** Stops cleanly when `trace_full` (`trace_ptr == 1023`) if `0`, or rolls over (`ring buffer`) if `1`.
-- **Two Record Formats (`CSR 28[5]`):**
-  - `trace_ts_mode == 0`: `{pc[7:0], samples[7:0]}` — exact PC executing at each event.
-  - `trace_ts_mode == 1`: `{trace_ts_delta[7:0], samples[7:0]}` — inter-event delta ticks clocked by prescaler `CSR 28[7:6]` (`00`: `÷1`, `01`: `÷16`, `10`: `÷256`, `11`: `÷4096`), resetting `trace_ts_delta` upon every write and flagging sticky `trace_ts_ovf` (`CSR 29[14]`) if `delta` saturates at `255`.
+- **Wrap Mode (`CSR 28[1]`):** Stops cleanly when `trace_full` (`trace_ptr == 511`) if `0` (freezing `trace_ts` on the final write without a spurious overflow pulse), or rolls over (`ring buffer`) if `1`.
+- **Free-Running 16-bit Timestamp (`trace_ts[15:0]`):** Clocked by prescaler `CSR 28[6:5]` (`00`: `÷1`, `01`: `÷16`, `10`: `÷256`, `11`: `÷4096`) using `trace_pre >= trace_pre_lim` so lowering `trace_ts_div` live fires immediately. `CSR 28[7]` (`trace_ts_sat`) selects rollover (`0`, default: `16'hFFFF → 16'h0000`) vs clamp (`1`: stays at `16'hFFFF`). Both latch sticky `trace_ts_ovf` (`CSR 29[14]`), cleared by `CSR 28[4]`, `system_reset`, or `!reset_n`.
+- **Halfword Readback (`CSR 30`/`CSR 31`):** `CSR 30[9:1]` addresses the `512` SRAM words and `CSR 30[0]` selects `{pc, samples}` (`0`) or `trace_ts[15:0]` (`1`).
 
 ---
 
@@ -564,9 +563,9 @@ Every instruction is fixed 16 bits wide (`op = insn[15:12]`). All labels resolve
 | `25` | `CSR_NEXT_PAGE` | R/W | Target code page `[1:0]` latched for the next `BR` or `CALL`. |
 | `26` | `CSR_BRK_CTRL` | R/W | `[10]` `brk_en`, `[9:8]` `brk_page`, `[7:0]` `brk_pc`. |
 | `27` | `CSR_TRIG_MASK` | R/W | `[7:0]` pin-change mask driving both `uo_out[1]` IRQ and `BR EVENT`. |
-| `28` | `CSR_TRACE_CTRL` | R/W | `[0]` `en`, `[1]` `wrap`, `[3:2]` `mode` (`0`:edges,`1`:stalls,`2`:all,`3`:edges\|stalls), `[4]` clear (`W1S`), `[5]` `ts_mode`, `[7:6]` `ts_div`. |
-| `29` | `CSR_TRACE_PTR` | R | `[15]` `trace_full`, `[14]` `trace_ts_ovf`, `[9:0]` `trace_ptr`. |
-| `30 / 31` | `TRACE_ADDR/DATA` | R/W / R | Set Trace SRAM read pointer `[9:0]` (`30`) and read 16-bit record (`31`). |
+| `28` | `CSR_TRACE_CTRL` | R/W | `[0]` `en`, `[1]` `wrap`, `[3:2]` `mode` (`0`:edges,`1`:stalls,`2`:all,`3`:edges\|stalls), `[4]` clear (`W1S`), `[6:5]` `ts_div`, `[7]` `ts_sat` (`0`:wrap,`1`:clamp `0xFFFF`). |
+| `29` | `CSR_TRACE_PTR` | R | `[15]` `trace_full`, `[14]` `trace_ts_ovf`, `[8:0]` `trace_ptr` (`0..511`). |
+| `30 / 31` | `TRACE_ADDR/DATA` | R/W / R | `[9:1]` selects Trace SRAM word (`0..511`), `[0]` selects halfword (`0`:`{pc, samples}`, `1`:`trace_ts[15:0]`) read via `CSR 31`. |
 
 #### Hardware Profile Banks (`32–63` = Slot 0, `64–95` = Slot 1; Offset = `CSR - 32*slot - 32`)
 
@@ -945,7 +944,7 @@ Because `PC` is `8`-bit (`256` instructions per page) across `4` IMEM code pages
 
 #### Hardware SWD Target Single-Step Across `CALL` / `RET` & Trace Capture
 1. Host debugger selects SWD mode (**`UI4 = 1`**), sends 56+ ones (`SWD_LINE_RESET`), and verifies `DPIDR = 0x5052_4F31`.
-2. Writes `ENTRY = 10` (`AP TAR = 0x000C`), resets CPU halted at `entry_pc` (`CTRL = 3`), and optionally enables **Timestamped Delta Trace** (`CSR 28` = `0x0023`).
+2. Writes `ENTRY = 10` (`AP TAR = 0x000C`), resets CPU halted at `entry_pc` (`CTRL = 3`), and optionally enables **Trace Recording** (`CSR 28` = `0x0013` for clear + wrap + enable, capturing full `{ts, pc, samples}` automatically).
 3. Writes `STEP = 1` (`0x0014`) repeatedly over `SWCLK (UI3)` / `SWDIO (P7)` to single-step instruction by instruction — even across `CALL` (`sp: 0 -> 1`) and `RET` (`sp: 1 -> 0`), then reads captured waveform events via `CSR 30/31`.
 
 ![SWD Target Single-Step Waveform (`debug_step_call_ret`)](docs/images/wave_debug_swd.png)

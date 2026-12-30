@@ -108,7 +108,7 @@ module protocol_asic #(
     logic [ADDR_W-1:0] brk_pc;
     logic [NUM_PINS-1:0] trig_mask, prev_samples;
     logic stall_out, brk_hit_out, trig_irq;
-    logic trace_en, trace_wrap, trace_full, trace_pin_edge, trace_trig, trace_write;
+    logic trace_en, trace_wrap, trace_full, trace_pin_edge, trace_trig, trace_write, trace_filling_last;
     logic trace_ts_ovf, trace_ts_sat, trace_tick;
     logic [1:0] trace_mode, trace_ts_div;
     logic [11:0] trace_pre, trace_pre_lim;
@@ -206,10 +206,11 @@ module protocol_asic #(
                         (trace_mode == 2'd2) ? 1'b1 :
                                                (trace_pin_edge || stall_out);
     assign trace_write = running && trace_en && (!trace_full || trace_wrap) && trace_trig;
+    assign trace_filling_last = trace_write && !trace_wrap && (trace_ptr == {TRACE_ADDR_W{1'b1}});
     assign trace_pre_lim = (trace_ts_div == 2'd0) ? 12'd0 :
                            (trace_ts_div == 2'd1) ? 12'd15 :
                            (trace_ts_div == 2'd2) ? 12'd255 : 12'd4095;
-    assign trace_tick = (trace_pre == trace_pre_lim);
+    assign trace_tick = (trace_pre >= trace_pre_lim);
 
     assign uo_out = {4'b0, paused, running, |message || |cause || trig_irq, miso};
     assign uio_out = {debug_mode ? swd_out : pin_out[7], pin_out[6:0]};
@@ -373,7 +374,7 @@ module protocol_asic #(
                     trace_ptr <= trace_ptr + 1'b1;
                 end
             end
-            if (running && trace_en && (!trace_full || trace_wrap)) begin
+            if (running && trace_en && (!trace_full || trace_wrap) && !trace_filling_last) begin
                 if (trace_tick) begin
                     trace_pre <= 12'd0;
                     if (trace_ts == 16'hffff) begin

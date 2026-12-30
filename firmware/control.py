@@ -913,8 +913,13 @@ def control(s):
     s.write(2, 28, 0x10)
     s.read(2, 29, 0x0000)
 
-    # Exercise prescalers div=01 (/16), div=10 (/256), div=11 (/4096)
-    for div_bits, delay_cyc, exp_ts in [(1, 48, 3), (2, 10, 0), (3, 10, 0)]:
+    # Exercise prescalers div=01 (/16), div=10 (/256), div=11 (/4096) with real
+    # tick increments (not just no-early-tick checks).
+    for div_bits, gap_code, wait_cyc, exp_ts in [
+        (1, ["DELAY 48"], 68, 3),
+        (2, ["DELAY 520"], 540, 2),
+        (3, ["LDI R1,2", "loop:", "DELAY 4095", "DJNZ R1,loop"], 8220, 2),
+    ]:
         ctrl_val = 0x11 | (div_bits << 5)
         s.start(f"trace_ts_div_{div_bits}", [
             "NOP",
@@ -923,14 +928,14 @@ def control(s):
             f"LDI R0,{ctrl_val}",
             "CSRW R0,28",
             "HIGH P0",
-            f"DELAY {delay_cyc}",
+            *gap_code,
             "HIGH P1",
             "NOP",
             "NOP",
             "NOP",
             "HALT",
         ])
-        s.pins(delay_cyc + 20, drive=0, mask=0)
+        s.pins(wait_cyc, drive=0, mask=0)
         s.idle()
         s.status()
         s.write(2, 28, div_bits << 5)
@@ -939,6 +944,57 @@ def control(s):
         s.read(2, 31, 0x03, 0x00ff)
         s.write(2, 30, 3)
         s.read(2, 31, exp_ts)
+
+    # Lowering trace_ts_div live (without clear=1) while trace_pre > new limit
+    # must fire immediately via >= instead of wrapping through 4095.
+    s.start("trace_ts_div_live_lower", [
+        "NOP",
+        "NOP",
+        "NOP",
+        "LDI R0,0x71",      # clear=1, div=3(/4096), edges, en=1
+        "CSRW R0,28",
+        "HIGH P0",          # edge 0 at ts=0
+        "DELAY 40",         # trace_pre advances past 15 (<4095, ts stays 0)
+        "LDI R0,0x21",      # clear=0, div=1(/16), edges, en=1
+        "CSRW R0,28",       # trace_pre >= 15 -> ticks immediately on next clk
+        "HIGH P1",          # edge 1 must observe ts=1 (not 0)
+        "NOP",
+        "NOP",
+        "NOP",
+        "HALT",
+    ])
+    s.pins(65, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x20)
+    s.read(2, 29, 0x0002)
+    s.write(2, 30, 1)
+    s.read(2, 31, 0)        # edge 0 ts = 0
+    s.write(2, 30, 3)
+    s.read(2, 31, 1)        # edge 1 ts = 1 (immediate tick after lowering div)
+
+    # Final entry (511) written at exact ts=0xFFFF with wrap=0 must freeze
+    # cleanly with trace_full=1 and trace_ts_ovf=0 (no spurious overflow pulse).
+    s.start("trace_ts_last_entry_no_ovf", [
+        "LDI R0,0x11",      # clear=1, div=0(/1), mode=00(edges), wrap=0, en=1
+        "CSRW R0,28",
+        "LDI R1,16",
+        "loop:",
+        "DELAY 4061",
+        "DJNZ R1,loop",
+        "DELAY 14",
+        "LDI R0,0x09",      # clear=0, div=0(/1), mode=10(all), wrap=0, en=1
+        "CSRW R0,28",
+        "DELAY 520",        # fills entries 0..511; entry 511 lands at ts=0xFFFF
+        "HALT",
+    ])
+    s.pins(65560, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x00)
+    s.read(2, 29, 0x81ff)   # trace_full=1, trace_ts_ovf=0, trace_ptr=511
+    s.write(2, 30, 1023)    # entry 511 high word (ts[15:0])
+    s.read(2, 31, 0xffff)   # exact max valid timestamp 0xFFFF
 
     # 22) Post-signoff RTL audit regression tests (BUG-28 through BUG-33):
     #     - BUG-28: Manchester RX period=4 rejected when correct!=0, accepted when correct=0

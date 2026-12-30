@@ -236,7 +236,7 @@ The sequencer drives individual pin transitions for timed loops. During a stream
 - **Instruction fetch.** A 2-bit `code_page` combined with an 8-bit `PC` addresses one synchronous `1024×16` SRAM (`RM_IHPSG13_1P_1024x16_c2_bm_bist`, organized as 4 × 256-word pages). Cross-page `BR`/`CALL` use a 2-bit `next_page` latch (`CSR 25`) so the active page never shifts mid-instruction; `RET` restores both `{code_page, return_pc}` from the 16-entry hardware return stack. A stalled instruction reissues its current address without repeating side effects.
 - **Execution.** Sixteen 16-bit general-purpose registers (`R0–R15`), a small ALU, separate 16-bit TX and RX shift registers, carry/zero/parity flags, and a hardware breakpoint (`CSR 26`: `{brk_en, brk_page, brk_pc}`) with single-step/run release (`brk_skip`). Single-issue, in order, no cache or internal interrupts during timed loops. Outbound IRQ (`uo_out[1]`) reports `|message || |cause || |((rising|falling) & trig_mask)`.
 - **Data.** A second `1024×16` single-port SRAM provides 2,048 bytes (`DMEM[0..1023]`). Firmware accesses all 1,024 words directly via 10-bit `ram_addr`; host SPI/SWD access uses `data_page` (`CSR 24[3:2]`). Stream TX/RX profiles accept a 10-bit `PROF_BASE` (`16'h03ff`). A stream exclusively owns packet RAM until completion.
-- **Trace buffer.** A dedicated third `1024×16` single-port SRAM (`trace_memory`) records `{pc[7:0], samples[7:0]}` with zero port contention against IMEM or DMEM, configurable via `CSR 28–31` (enable, ring wrap vs. stop-on-full, and trigger mode: pin edges, stalls, every cycle, or edges | stalls).
+- **Trace buffer.** A dedicated third `512×32` single-port SRAM (`trace_memory`, `RM_IHPSG13_1P_512x32_c2_bm_bist`) records full `{trace_ts[15:0], pc[7:0], samples[7:0]}` in a single cycle with zero port contention against IMEM or DMEM, configurable via `CSR 28–31` (enable, ring wrap vs. stop-on-full, trigger mode, prescaler `÷1/÷16/÷256/÷4096`, and rollover vs `0xFFFF` saturate).
 - **Control.** A saturating 16-bit age counter, a separate programmable 24-bit watchdog, a programmable pin-change `trig_mask` (`CSR 27`), and a free-running bit-phase counter. The watchdog covers waits, missing edges, and streams; expiration aborts the operation, latches `fault_pc` and `cause`, disables drivers, and halts execution.
 - **Fast observations.** Two synchronizer stages per asynchronous input. Edge detection follows the second stage. A sticky rising and falling flag per pin preserves a single event of each polarity. Repeated events can coalesce. The stream decoder uses the continuous synchronized sample sequence, independent of sticky flags.
 
@@ -605,12 +605,12 @@ Build a small assembler that emits a listing with PC, binary word, source, earli
 
 For a particularly clear flexibility demo, freeze the design and give a teammate only the ISA manual and assembler. Ask them to implement a new pulse-width-coded sensor interface. Publish the program, the predicted edge times and a captured trace alongside the frozen RTL revision. This directly tests whether someone can extend the chip after fabrication.
 
-### Implemented Architecture Upgrades (6 KB `3 × 1024×16` Tapeout Revision)
+### Implemented Architecture Upgrades (6 KB `2 × 1024×16` + `1 × 512×32` Revision)
 
 The implemented RTL in `rtl/` and `src/` extends the original `2 × 256×16` / 8-register prototype while keeping full Tiny Tapeout `8×4` tile compatibility:
 
 - **16-register ISA (`R0–R15`):** Widened register fields to 4 bits across all instructions (`ALU`: `op(4)|fn(3)|dst(4)|src(4)|rsvd(1)`, `GPIO`: `op(4)|fn(3)|pin(3)|src(4)|rsvd(2)`, `LDI`/`ADDI`/`LHI`/`DJNZ`: 4-bit reg + 8-bit imm/target, `CSR`: 7-bit address, `LD`/`ST`: 4-bit reg + 4-bit base + 3-bit offset). `constant()` emits a clean 8+8 `LDI`/`LHI` pair.
-- **Three `RM_IHPSG13_1P_1024x16_c2_bm_bist` SRAM macros (6 KB total, `~239k µm²`):** Each macro is `236.8 × 336.46 µm` (`79,675 µm²`), clustered on the left at **`[24.0, 18.9]`** (`IMEM`), **`[288.0, 18.9]`** (`DMEM`), and **`[552.0, 18.9]` µm** (`TRACE`, orientation `FS`), leaving a contiguous **`929.6 µm`-wide** standard-cell core on the right. All three macros connect `.A_DOUT(read_data)` directly without an extra output register — fixing the 2-cycle SRAM read-latency bug previously caught by post-PnR GLS (documented in `docs/gls_sram_latency_bug.md`).
+- **Three IHP SRAM macros (6 KB total, `~239k µm²`):** `IMEM` and `DMEM` use `RM_IHPSG13_1P_1024x16_c2_bm_bist` (`236.8 × 336.46 µm`, `79,675 µm²` each) at **`[24.0, 18.9]`** and **`[288.0, 18.9]` µm**; `TRACE` uses `RM_IHPSG13_1P_512x32_c2_bm_bist` (`416.64 × 191.34 µm`, `79,723 µm²`) at **`[552.0, 18.9]` µm** (all orientation `FS`, identical Metal4 `11.240 µm` power-stripe pitch). All three macros connect `.A_DOUT(read_data)` directly without an extra output register — fixing the 2-cycle SRAM read-latency bug previously caught by post-PnR GLS (`docs/gls_sram_latency_bug.md`).
 - **Routing-congestion RTL refactor (`a1582f7`):**
   - Collapsed `sequencer.sv` register file from 6 parallel 16:1 read muxes + 4 writeback trees to **2 shared read ports** (`rd_idx_a`/`rd_idx_b`, keeping `debug_data = regs[debug_index]`) and **1 shared writeback port** (`wr_en`/`wr_idx`/`wr_data`).
   - Reduced **`NUM_PROFILES` from `4 → 2`** (`PROFILE_END = 96`, CSRs `32–95`, `1,024` FFs instead of `2,048`, `2:1` read mux instead of `4:1`). All `96` CSRs (`0–95`) fit directly inside firmware `CSRR`/`CSRW`'s 7-bit address range (`0–127`).
@@ -624,14 +624,15 @@ The implemented RTL in `rtl/` and `src/` extends the original `2 × 256×16` / 8
 | `25` | `CSR_NEXT_PAGE` | `[1:0]` `next_page` | Latched target page transferred on next taken `BR` or `CALL` |
 | `26` | `CSR_BRK_CTRL` | `[10]` `brk_en`, `[9:8]` `brk_page`, `[7:0]` `brk_pc` | Hardware breakpoint; pauses before retire, `brk_skip` lets `STEP`/`RUN` advance |
 | `27` | `CSR_TRIG_MASK` | `[7:0]` `trig_mask` | Programmable pin-change trigger feeding `BR EVENT` and IRQ `uo_out[1]` |
-| `28` | `CSR_TRACE_CTRL` | `[7:6]` `ts_div`, `[5]` `ts_mode`, `[4]` clear, `[3:2]` mode, `[1]` wrap, `[0]` enable | Trace modes: `00` edges, `01` stalls, `10` every cycle, `11` edges \| stalls; `ts_mode=1` selects `{ts_delta[7:0], samples[7:0]}` |
-| `29` | `CSR_TRACE_PTR` | `[15]` `trace_full`, `[14]` `trace_ts_ovf`, `[9:0]` `trace_ptr` | Sample write pointer, full flag, and sticky timestamp-delta saturation flag (read-only) |
-| `30` | `CSR_TRACE_ADDR` | `[9:0]` `trace_read_addr` | Host read address into `trace_memory` |
-| `31` | `CSR_TRACE_DATA` | `[15:0]` `{pc[7:0], samples[7:0]}` or `{ts_delta[7:0], samples[7:0]}` | Synchronous trace readback (read-only) |
+| `28` | `CSR_TRACE_CTRL` | `[7]` `ts_sat`, `[6:5]` `ts_div`, `[4]` clear, `[3:2]` mode, `[1]` wrap, `[0]` enable | Always records `{ts[15:0], pc, samples}` in 1 cycle; `ts_sat=0` wraps `0xFFFF→0x0000`, `ts_sat=1` clamps at `0xFFFF` |
+| `29` | `CSR_TRACE_PTR` | `[15]` `trace_full`, `[14]` `trace_ts_ovf`, `[8:0]` `trace_ptr` | Sample write pointer (`0..511`), full flag, and sticky timestamp overflow flag (read-only) |
+| `30` | `CSR_TRACE_ADDR` | `[9:1]` word addr (`0..511`), `[0]` halfword select | Host read pointer into `trace_memory` (`0` = low `{pc, samples}`, `1` = high `ts[15:0]`) |
+| `31` | `CSR_TRACE_DATA` | `[15:0]` `{pc[7:0], samples[7:0]}` or `trace_ts[15:0]` | Synchronous halfword trace readback selected by `CSR 30[0]` (read-only) |
 
 - **Incremental Hardware Enhancements (Zero Extra SRAM):**
   - **Side-set GPIO (`OP_GPIO` `insn[1:0]` + `CSR 7[3:1]`):** Reuses reserved bits `insn[1]` (`SIDE_EN`) and `insn[0]` (`SIDE_VAL`) to drive an auxiliary pin (`side_pin` in `CSR 7[3:1]`) on the exact same clock edge as any GPIO/shift instruction, with ownership conflict detection (`FAULT_CONFLICT`), primary-pin priority on aliasing, and open-drain inheritance.
-  - **Single-Word Timestamped Trace (`CSR 28[7:5]` + `CSR 29[14]`):** `CSR 28[5]` selects `{ts_delta[7:0], samples[7:0]}` instead of `{pc, samples}` (preserving 1024 single-cycle records), with a 2-bit prescaler in `CSR 28[7:6]` (`÷1 / ÷16 / ÷256 / ÷4096`), saturation at `8'hFF`, and sticky overflow flag `trace_ts_ovf` in `CSR 29[14]` (cleared via `CSR 28[4]`, `system_reset`, or `!reset_n`).
+  - **512×32 Single-Cycle Timestamped Trace (`CSR 28–31`):** Dedicated `RM_IHPSG13_1P_512x32_c2_bm_bist` macro always captures `{trace_ts[15:0], pc[7:0], samples[7:0]}` in 1 clock with zero back-to-back drops. Includes a 2-bit prescaler in `CSR 28[6:5]` (`÷1 / ÷16 / ÷256 / ÷4096`, `>=` comparator for live lowering), selectable rollover vs `0xFFFF` clamp in `CSR 28[7]` (`trace_ts_sat`), and sticky overflow flag `trace_ts_ovf` in `CSR 29[14]` (suppressed on stop-on-full entry `511`, cleared via `CSR 28[4]`, `system_reset`, or `!reset_n`).
+  - **2-Stage `IF | EX` Pipeline & Fanout Split:** Registered `ex_insn` isolates `IMEM.A_DOUT` from decode/ALU/CSR/stream launch paths; `slot` is split into `tx_slot`/`rx_slot`/`bit_slot` with registered `owned_bit`/`owned_tx` masks; clock constraint tightened to `25 ns` (`40 MHz`).
   - CDC/RDC hardening: 2-FF synchronizer on `ui_in[7:3]` before `CSR 13` readback (`ui_meta → ui_sync`) and immediate stream `freeze` on `brk_hit_out`.
   - Full top-down parameterization (`tb_top` → `protocol_asic` → child modules), `logic` + `assign` (zero `wire`), centralized `asic_pkg` enums/`PROF_*` offsets/pure helpers, and matching UVM `protocol_test_pkg`.
 
@@ -683,7 +684,7 @@ OpenROAD naturally placed **SPI Host Port** and **SWD Target** along the top Tin
 
 ### Firmware enhancement: internal response capture
 
-In addition to the dedicated `1024×16` hardware trace buffer (`CSR 28–31`, zero port contention), firmware can also run a loadable **software logic-analyzer program** using the `1024×16` (2 KB) packet SRAM:
+In addition to the dedicated `512×32` hardware trace buffer (`CSR 28–31`, zero port contention), firmware can also run a loadable **software logic-analyzer program** using the `1024×16` (2 KB) packet SRAM:
 
 - Wait on `P0–P7` edges or poll at fixed `DELAY`/`AT` intervals, record sampled pin states (`GET`/`IN`/`SAMPLE`) paired with `age` timestamps using `ST`, and stop before the 1,024-word bound.
 - Read the captured buffer back over SPI or SWD after halting (`data_page` `0–3`).

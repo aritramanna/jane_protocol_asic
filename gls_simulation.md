@@ -4,7 +4,7 @@
 **Date:** 2026-12-26  
 **Commit:** `124cf2a` (`124cf2afbbc4aa9538e8366ddf9d7ec62bded06b`)  
 **GitHub Actions Run:** [`51958369197`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51958369197) (`gds` job `160645755090`: **1h 51m 21s** · `precheck` job `160686800550`: **8m 51s**)  
-**Process / Tile:** IHP `ihp-sg13cmos5l` · Tiny Tapeout `8×4` tile (`3 × RM_IHPSG13_1P_1024x16_c2_bm_bist`, 6 KB total SRAM)
+**Process / Tile:** IHP `ihp-sg13cmos5l` · Tiny Tapeout `8×4` tile (`3 × RM_IHPSG13_1P_1024x16_c2_bm_bist`, 6 KB total SRAM — *historical baseline; current RTL updates `trace_memory` to `RM_IHPSG13_1P_512x32_c2_bm_bist` + 2-stage `IF|EX` pipeline + `trace_ts_sat` pending new CI netlist*)
 
 ---
 

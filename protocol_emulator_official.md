@@ -29,7 +29,7 @@
 - [2. System Architecture](#2-system-architecture)
   - [2.1 Top-Level Block Diagram](#21-top-level-block-diagram)
   - [2.2 RTL Module Hierarchy](#22-rtl-module-hierarchy)
-  - [2.3 Memory Subsystem (`3 × 1024×16` Single-Port SRAM)](#23-memory-subsystem-3--102416-single-port-sram)
+  - [2.3 Memory Subsystem (`2 × 1024×16` + `1 × 512×32` Single-Port SRAM)](#23-memory-subsystem-2--102416--1--51232-single-port-sram)
   - [2.4 Clocking, Reset, and CDC/RDC Architecture](#24-clocking-reset-and-cdcrdc-architecture)
   - [2.5 Pin Ownership & Side-Set Arbitration](#25-pin-ownership--side-set-arbitration)
   - [2.6 Hardware Trace Buffer & Timestamped Delta Mode](#26-hardware-trace-buffer--timestamped-delta-mode)
@@ -107,11 +107,11 @@
 | **Instruction Set** | 16 primary opcodes (`16`-bit fixed width), `16`-deep hardware `CALL`/`RET` stack (`10`-bit entries) |
 | **Deterministic Timing** | `DELAY` (1–4095 cycles), `AT` (16-bit saturating age counter), `WAIT`, `MARK`, `24`-bit watchdog |
 | **Side-Set GPIO** | Single configurable auxiliary pin (`CSR 7[3:1]`) driven concurrently on `OP_GPIO` via `insn[1:0]` |
-| **Memory Subsystem** | `3 × RM_IHPSG13_1P_1024x16_c2_bm_bist` (**6 KB total**): `2 KB` IMEM, `2 KB` DMEM, `2 KB` Trace |
+| **Memory Subsystem** | `2 × RM_IHPSG13_1P_1024x16_c2_bm_bist` (`IMEM`, `DMEM`) + `1 × RM_IHPSG13_1P_512x32_c2_bm_bist` (`TRACE`) (**6 KB total**) |
 | **Serial Acceleration** | `stream_tx`, `stream_rx`, `bit_engine`; NRZ/NRZI/Manchester; bit stuffing; CRC-1..32; EOP tails; SJW phase tracking |
 | **Profile Banks** | `NUM_PROFILES = 2` (`2 × 32 × 16`-bit = `1,024` FFs, CSRs `32–95`, zero SRAM contention) |
 | **Host & Debug Interfaces** | Oversampled Mode-0 SPI loader (`ui_in[4]=0`); SWD target + halfword AP (`ui_in[4]=1`); HW breakpoint; single-step |
-| **Observability** | Dedicated `1024×16` trace SRAM (`{pc, samples}` or `{ts_delta, samples}` with `÷1/÷16/÷256/÷4096` prescaler & overflow flag) |
+| **Observability** | Dedicated `512×32` trace SRAM (single-cycle `{ts[15:0], pc[7:0], samples[7:0]}`, `÷1/÷16/÷256/÷4096` prescaler, wrap/saturate select & sticky overflow flag) |
 | **Stdcell / Macro Count** | `20,675` total instances (`20,672` stdcells + `3` SRAM macros), `2,071` sequential FFs |
 | **Total Area / Utilization** | `283,706 µm²` stdcell + `~239,025 µm²` SRAM = `522,759 µm²` pre-CTS (`50.18%` post-PnR total util, `37.33%` stdcell) |
 | **Wirelength / Congestion** | `1.909 m` final (`1,908,751 µm`, max net `1,685 µm`); GRT `Metal3` `57.23%` (`0/0/0` overflow) |
@@ -154,18 +154,19 @@
 | `swd_target` | `swd_target.sv` | Serial Wire Debug target FSM (10 states), DP read mux, posted 16-bit read buffer |
 | `debug_control` | `debug_control.sv` | Combinational halfword debug aperture (`0x0000–0x0030`, GPRs `0x0100`, IMEM/DMEM/CSRs `0x1000–0x30BE`) |
 | `reset_controller` | `reset_controller.sv` | Active-low async reset sync (`ena`-gated), selective subsystem resets (`cpu`/`bit`/`tx`/`rx`/`pin`), sticky history |
+| `trace_ram` | `trace_ram.sv` | Behavioral model (`rtl/`) or `RM_IHPSG13_1P_512x32_c2_bm_bist` macro wrapper (`src/`, `-DSYNTHESIS`) |
 | `word_ram` | `word_ram.sv` | Behavioral model (`rtl/`) or `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro wrapper (`src/`, `-DSYNTHESIS`) |
 | `asic_pkg` | `asic_pkg.sv` | Shared `opcode_t`, `fault_t`, `CSR_*`, `PROF_*`, FSM enums, `profile_mask()`, `crc_step()`, `dp_read()` |
 
-### 2.3 Memory Subsystem (`3 × 1024×16` Single-Port SRAM)
+### 2.3 Memory Subsystem (`2 × 1024×16` + `1 × 512×32` Single-Port SRAM)
 
-All three memories instantiate identical `RM_IHPSG13_1P_1024x16_c2_bm_bist` hard macros (`236.8 × 336.46 µm`, `79,675 µm²` each; **`239,025 µm²` total**), providing **6 KB** of synchronous single-cycle-read storage with `.A_DOUT(read_data)` connected directly (no extra output register):
+`instruction_memory` and `packet_memory` instantiate `RM_IHPSG13_1P_1024x16_c2_bm_bist` (`236.8 × 336.46 µm`, `79,675 µm²` each); `trace_memory` instantiates `RM_IHPSG13_1P_512x32_c2_bm_bist` (`416.64 × 191.34 µm`, `79,723 µm²`; **`239,073 µm²` total**, identical Metal4 `11.240 µm` power-stripe grid), providing **6 KB** of synchronous single-cycle-read storage with `.A_DOUT(read_data)` connected directly (no extra output register):
 
 | Memory Instance | Size | Logical Organization | Arbitration / Ownership |
 |---|---|---|---|
 | `instruction_memory` | `1024 × 16` (`2 KB`) | `4 × 256`-word code pages (`code_page` / `next_page`) | Sequencer fetches when running; host writes/reads when halted (`space = 0`) |
 | `packet_memory` | `1024 × 16` (`2 KB`) | Linear `10`-bit `DMEM[0..1023]` (`4` host data pages via `CSR 24[3:2]`) | Exclusive priority: `tx_busy` → `rx_busy` → CPU `ram_addr` → host halted (`space = 1`) |
-| `trace_memory` | `1024 × 16` (`2 KB`) | `1024` single-word records (ring wrap or stop-on-full) | Written autonomously on `trace_write`; read synchronously via `CSR 30`/`CSR 31` |
+| `trace_memory` | `512 × 32` (`2 KB`) | `512` single-cycle `{ts[15:0], pc[7:0], samples[7:0]}` records (ring wrap or stop-on-full) | Written autonomously on `trace_write`; read synchronously via `CSR 30`/`CSR 31` (`[0]` selects lo/hi half) |
 
 ### 2.4 Clocking, Reset, and CDC/RDC Architecture
 
@@ -184,16 +185,16 @@ All three memories instantiate identical `RM_IHPSG13_1P_1024x16_c2_bm_bist` hard
 - Open-drain mask (`CSR 6`) converts driven logic `1` into `oe = 0` (Hi-Z) while driving logic `0` actively low, applying uniformly to CPU GPIO, side-set GPIO, and serial engines.
 - On `OP_GPIO` with `SIDE_EN = 1`, side-set updates are applied **before** primary pin updates inside the same clocked block so the **primary pin wins on aliasing**.
 
-### 2.6 Hardware Trace Buffer & Timestamped Delta Mode
+### 2.6 Hardware Trace Buffer & Free-Running 16-Bit Timestamp
 
-Controlled via `CSR 28–31`, `trace_memory` captures one `16`-bit word per qualified cycle with zero contention against `IMEM` or `DMEM`:
+Controlled via `CSR 28–31`, `trace_memory` (`512 × 32`) captures one full `32`-bit record per qualified cycle with zero contention against `IMEM` or `DMEM` and zero drops on back-to-back single-cycle transitions:
 
 - **Capture trigger (`CSR 28[3:2]`):** `00` = pin edges (`samples != prev_samples`), `01` = CPU stalls (`stall_out`), `10` = every cycle, `11` = edges OR stalls.
-- **Record format (`CSR 28[5]`):**
-  - `0` (PC mode): `{pc[7:0], samples[7:0]}`
-  - `1` (Timestamp-delta mode): `{ts_delta[7:0], samples[7:0]}`
-- **Timestamp prescaler (`CSR 28[7:6]`):** `00` = `÷1`, `01` = `÷16`, `10` = `÷256`, `11` = `÷4096`. `ts_delta` resets to `0` on each `trace_write` and saturates at `8'hFF`.
-- **Sticky overflow (`CSR 29[14]`):** `trace_ts_ovf` latches `1` whenever a `trace_write` occurs while `ts_mode = 1` and `ts_delta == 8'hFF`. Cleared by writing `CSR 28[4] = 1`, `system_reset`, or `!reset_n`.
+- **Fixed single-cycle record format:** `{trace_ts[15:0], pc[7:0], samples[7:0]}`.
+- **Timestamp prescaler (`CSR 28[6:5]`):** `00` = `÷1`, `01` = `÷16`, `10` = `÷256`, `11` = `÷4096`, using `trace_pre >= trace_pre_lim` so lowering the divider live fires immediately.
+- **Rollover vs saturate (`CSR 28[7]`):** `0` (default) wraps `16'hFFFF → 16'h0000`; `1` clamps `trace_ts` at `16'hFFFF`.
+- **Sticky overflow (`CSR 29[14]`):** `trace_ts_ovf` latches `1` when the counter ticks past `16'hFFFF` (suppressed on the final entry `511` in stop-on-full mode). Cleared by writing `CSR 28[4] = 1`, `system_reset`, or `!reset_n`.
+- **Halfword readback (`CSR 30`/`CSR 31`):** `CSR 30[9:1]` addresses word `0..511` and `CSR 30[0]` selects `{pc, samples}` (`0`) or `trace_ts[15:0]` (`1`).
 
 ---
 
@@ -375,10 +376,10 @@ All **96 CSRs (`0–95`)** lie inside firmware `CSRR`/`CSRW`'s `7`-bit address s
 | `25` | `CSR_NEXT_PAGE` | RW | `0` | `[1:0]` `next_page` — target page latched into `code_page` on next taken `BR`/`CALL` |
 | `26` | `CSR_BRK_CTRL` | RW | `0` | `[10]` `brk_en`, `[9:8]` `brk_page`, `[7:0]` `brk_pc` |
 | `27` | `CSR_TRIG_MASK` | RW | `0` | `[7:0]` `trig_mask` — pin-change trigger feeding `BR EVENT` and `uo_out[1]` |
-| `28` | `CSR_TRACE_CTRL` | RW | `0` | `[7:6]` `ts_div` (`÷1/÷16/÷256/÷4096`), `[5]` `ts_mode`, `[4]` clear (self-clearing strobe), `[3:2]` `mode`, `[1]` `wrap`, `[0]` `en` |
-| `29` | `CSR_TRACE_PTR` | RO | `0` | `[15]` `trace_full`, `[14]` `trace_ts_ovf` (sticky), `[9:0]` `trace_ptr` |
-| `30` | `CSR_TRACE_ADDR` | RW | `0` | `[9:0]` `trace_read_addr` — read pointer into `trace_memory` |
-| `31` | `CSR_TRACE_DATA` | RO | `0` | `[15:0]` `{pc[7:0], samples[7:0]}` or `{ts_delta[7:0], samples[7:0]}` |
+| `28` | `CSR_TRACE_CTRL` | RW | `0` | `[7]` `ts_sat` (`0`:wrap,`1`:clamp `0xFFFF`), `[6:5]` `ts_div` (`÷1/÷16/÷256/÷4096`), `[4]` clear (self-clearing strobe), `[3:2]` `mode`, `[1]` `wrap`, `[0]` `en` |
+| `29` | `CSR_TRACE_PTR` | RO | `0` | `[15]` `trace_full`, `[14]` `trace_ts_ovf` (sticky), `[8:0]` `trace_ptr` (`0..511`) |
+| `30` | `CSR_TRACE_ADDR` | RW | `0` | `[9:1]` SRAM word (`0..511`), `[0]` halfword select (`0`:lo, `1`:hi) |
+| `31` | `CSR_TRACE_DATA` | RO | `0` | `[15:0]` `{pc[7:0], samples[7:0]}` (`addr[0]=0`) or `trace_ts[15:0]` (`addr[0]=1`) |
 
 ### 5.3 Hardware Protocol Profile Banks (`32–95`, `NUM_PROFILES = 2`)
 
@@ -555,7 +556,7 @@ All cases below executed and passed with **0 mismatches** in **both** RTL simula
 
 ### 9.4 Software Logic-Analyzer Capability
 
-Separate from the dedicated `1024×16` hardware trace buffer (`CSR 28–31`), firmware can execute a loadable polling/edge-triggered capture routine that samples `P0–P7` (`GET`/`IN`/`SAMPLE`), pairs samples with `age` timestamps, and writes up to `1,024` words to Packet SRAM for post-halt SPI/SWD readout.
+Separate from the dedicated `512×32` hardware trace buffer (`CSR 28–31`), firmware can execute a loadable polling/edge-triggered capture routine that samples `P0–P7` (`GET`/`IN`/`SAMPLE`), pairs samples with `age` timestamps, and writes up to `1,024` words to Packet SRAM for post-halt SPI/SWD readout.
 
 ---
 
@@ -575,7 +576,7 @@ Generated natively via Verilator `5.054` `covergroup`s (`tb/protocol_cov.sv`) an
 |---|---|---:|---:|
 | **`cg_isa`** | `cp_op` (16), `cp_alu` (8), `cp_bit` (8), `cp_gpio` (8), `cp_shift` (8), `cp_sys` (7), `cp_reg_dst` (16), `cp_reg_imm` (16), `cp_br_cond` (16), `cp_br_taken` (2), `cp_sp` (3), `cx_br` (31) | **`139 / 139`** | **`100.00%`** |
 | **`cg_paging_mem`** | `cp_code_page` (4), `cp_data_page` (4), `cp_next_page` (4), `cp_dmem_region` (6), `cx_page_xfer` (16) | **`34 / 34`** | **`100.00%`** |
-| **`cg_ext_features`** | `cp_brk_page` (2), `cp_brk_stream` (2), `cp_side_en` (2), `cp_side_val` (2), `cp_side_alias` (2), `cp_side_conflict` (1), `cp_trace_mode` (4), `cp_trace_wrap_full` (4), `cp_trace_ts_mode` (2), `cp_trace_ts_div` (4), `cp_trace_ts_ovf` (2), `cp_trig_irq` (2) | **`29 / 29`** | **`100.00%`** |
+| **`cg_ext_features`** | `cp_brk_page` (2), `cp_brk_stream` (2), `cp_side_en` (2), `cp_side_val` (2), `cp_side_alias` (2), `cp_side_conflict` (1), `cp_trace_mode` (4), `cp_trace_wrap_full` (4), `cp_trace_half` (2), `cp_trace_ts_div` (4), `cp_trace_ts_ovf` (2), `cp_trace_ts_sat` (2), `cp_trig_irq` (2) | **`31 / 31`** | **`100.00%`** |
 | **`cg_streams`** | `cp_tx_state` (5), `cp_rx_state` (5), `cp_tx_coding` (3), `cp_rx_coding` (3), `cp_tx_order` (2), `cp_rx_order` (2), `cp_tx_long` (2), `cp_rx_long` (2), `cp_tx_outcome` (2), `cp_rx_outcome` (2), `cp_bit_stuff` (1), `cp_bit_mismatch` (1), `cp_bit_resync` (1) | **`31 / 31`** | **`100.00%`** |
 | **`cg_host_swd`** | `cp_mode` (2), `cp_p7_mux` (2), `cp_swd_ack` (3), `cp_swd_state` (10), `cp_rst_*` (5), `cp_sys_reset` (1) | **`23 / 23`** | **`100.00%`** |
 | **`cg_faults`** | `cp_fault` (6: `illegal`, `conflict`, `mem`, `cell_err`, `watchdog`, `stack`) | **`6 / 6`** | **`100.00%`** |
@@ -634,7 +635,7 @@ UVM_FATAL   :    0
 
 From `src/config.json` (Tiny Tapeout `ttihp27a` Classic flow + `Project.ExtendPowerStripes`):
 
-- **Clock:** `CLOCK_PERIOD: 40` ns (`25.0 MHz`), `CLOCK_PORT: "clk"`.
+- **Clock (current target):** `CLOCK_PERIOD: 25` ns (`40.0 MHz`), `CLOCK_PORT: "clk"` *(last completed signoff run `51958369197` ran at `40 ns` / `25.0 MHz`)*.
 - **SRAM Placement (`RM_IHPSG13_1P_1024x16_c2_bm_bist`, orientation `FS`):**
   - `core.instruction_memory.sram`: `[24.0, 18.9] µm`
   - `core.packet_memory.sram`: `[288.0, 18.9] µm`
@@ -774,6 +775,7 @@ In accordance with the Jane Street competition FAQ, AI coding assistants were us
 | `0.5` | `2026-12-25` | `78ad3e7` | 16-register (`R0–R15`) ISA refactor, top-down parameterization |
 | `0.8` | `2026-12-26` | `e428c25` | `3×1024×16` (6 KB) SRAM upgrade, paging, breakpoints, trace SRAM, `245` coverage bins |
 | `0.9` | `2026-12-26` | `41ff0ed` | Side-set GPIO (`OP_GPIO insn[1:0]`), single-word timestamped trace (`CSR 28–29`), `301` cases / `262` bins |
+| `1.2` | `2026-12-31` | `2b10ebd`+ | 2-stage `IF\|EX` pipeline, `slot`/`owned` fanout split, `40 MHz` (`25 ns`) target, `512×32` trace SRAM (`{ts[15:0], pc, samples}`), `CSR 28[7]` `trace_ts_sat`, `>=` prescaler, stop-on-full boundary guard |
 | `1.0` | `2026-12-26` | `a1582f7` / `51888566198` | Shared 2R/1W regfile, `NUM_PROFILES = 2`, clean GDS/DRC/LVS/STA/Precheck/GLS (`301/301`) |
 | **`1.1`** | **`2026-12-26`** | **`124cf2a` / `51958369197`** | **Fixed `BUG-28`–`BUG-34`, `310/310` RTL & post-PnR GLS PASS, `+5.79 ns` slow / `1.909 m` wire** |
 
