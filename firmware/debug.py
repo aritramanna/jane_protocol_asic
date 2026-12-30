@@ -459,7 +459,7 @@ def debug(s):
         (24, 0x0000, 0x0000),           # restore pages to 0
         (26, 0x0755, 0x0755),           # CSR_BRK_CTRL: en=1,page=3,pc=0x55
         (27, 0x00F0, 0x00F0),           # CSR_TRIG_MASK (8-bit)
-        (28, 0x006F, 0x006F),           # CSR_TRACE_CTRL: div[6:5],mode[3:2],wrap,en
+        (28, 0x00EF, 0x00EF),           # CSR_TRACE_CTRL: sat[7],div[6:5],mode[3:2],wrap,en
         (28, 0x0010, 0x0000),           # clear strobe + disable trace
         (30, 0x03A5, 0x03A5),           # CSR_TRACE_ADDR (9-bit word + halfword bit 0)
     ]:

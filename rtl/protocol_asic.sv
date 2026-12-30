@@ -110,7 +110,7 @@ module protocol_asic #(
     logic [NUM_PINS-1:0] trig_mask, prev_samples;
     logic stall_out, brk_hit_out, trig_irq;
     logic trace_en, trace_wrap, trace_full, trace_pin_edge, trace_trig, trace_write;
-    logic trace_ts_ovf, trace_tick;
+    logic trace_ts_ovf, trace_ts_sat, trace_tick;
     logic [1:0] trace_mode, trace_ts_div;
     logic [11:0] trace_pre, trace_pre_lim;
     logic [15:0] trace_ts;
@@ -325,6 +325,7 @@ module protocol_asic #(
             trace_en <= 1'b0;
             trace_wrap <= 1'b0;
             trace_mode <= 2'b00;
+            trace_ts_sat <= 1'b0;
             trace_ts_div <= 2'b00;
             trace_pre <= 12'd0;
             trace_ts <= 16'd0;
@@ -355,6 +356,7 @@ module protocol_asic #(
             trace_en <= 1'b0;
             trace_wrap <= 1'b0;
             trace_mode <= 2'b00;
+            trace_ts_sat <= 1'b0;
             trace_ts_div <= 2'b00;
             trace_pre <= 12'd0;
             trace_ts <= 16'd0;
@@ -375,9 +377,12 @@ module protocol_asic #(
             if (running && trace_en && (!trace_full || trace_wrap)) begin
                 if (trace_tick) begin
                     trace_pre <= 12'd0;
-                    trace_ts  <= trace_ts + 16'd1;
-                    if (trace_ts == 16'hffff)
+                    if (trace_ts == 16'hffff) begin
                         trace_ts_ovf <= 1'b1;
+                        if (!trace_ts_sat) trace_ts <= 16'd0;
+                    end else begin
+                        trace_ts <= trace_ts + 16'd1;
+                    end
                 end else begin
                     trace_pre <= trace_pre + 12'd1;
                 end
@@ -426,6 +431,7 @@ module protocol_asic #(
                         trace_wrap   <= write_value[1];
                         trace_mode   <= write_value[3:2];
                         trace_ts_div <= write_value[6:5];
+                        trace_ts_sat <= write_value[7];
                         if (write_value[4]) begin
                             trace_ptr    <= '0;
                             trace_full   <= 1'b0;
@@ -490,7 +496,7 @@ module protocol_asic #(
             ADDR_W'(CSR_NEXT_PAGE): csr_data = {{(DATA_W-PAGE_W){1'b0}}, next_page};
             ADDR_W'(CSR_BRK_CTRL): csr_data = {{(DATA_W-ADDR_W-PAGE_W-1){1'b0}}, brk_en, brk_page, brk_pc};
             ADDR_W'(CSR_TRIG_MASK): csr_data = {{(DATA_W-NUM_PINS){1'b0}}, trig_mask};
-            ADDR_W'(CSR_TRACE_CTRL): csr_data = {{(DATA_W-7){1'b0}}, trace_ts_div, 1'b0, trace_mode, trace_wrap, trace_en};
+            ADDR_W'(CSR_TRACE_CTRL): csr_data = {{(DATA_W-8){1'b0}}, trace_ts_sat, trace_ts_div, 1'b0, trace_mode, trace_wrap, trace_en};
             ADDR_W'(CSR_TRACE_PTR): csr_data = {trace_full, trace_ts_ovf, {(DATA_W-TRACE_ADDR_W-2){1'b0}}, trace_ptr};
             ADDR_W'(CSR_TRACE_ADDR): csr_data = {{(DATA_W-TRACE_ADDR_W-1){1'b0}}, trace_read_addr};
             ADDR_W'(CSR_TRACE_DATA): csr_data = trace_read_addr[0] ? trace_data[31:16] : trace_data[15:0];

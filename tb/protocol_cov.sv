@@ -185,6 +185,11 @@ covergroup cg_ext_features;
         bins clear = {0};
         bins ovf   = {1};
     }
+    cp_trace_ts_sat: coverpoint dut.trace_ts_sat
+        iff (dut.running && dut.trace_en) {
+        bins wrap = {0};
+        bins sat  = {1};
+    }
 endgroup
 
 // -----------------------------------------------------------------------------

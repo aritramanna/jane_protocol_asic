@@ -882,6 +882,37 @@ def control(s):
     s.write(2, 28, 0x10)        # clear strobe clears ptr, full, ts, AND ts_ovf
     s.read(2, 29, 0x0000)
 
+    # Same 66,338-cycle run with CSR 28[7]=1 (trace_ts_sat): clamps at 0xFFFF
+    # and still latches sticky trace_ts_ovf (CSR 29[14]).
+    s.start("trace_ts_sat_mode", [
+        "NOP",
+        "NOP",
+        "NOP",
+        "LDI R0,0x91",      # sat=1, clear=1, div=00(/1), edges, en=1
+        "CSRW R0,28",
+        "HIGH P0",
+        "LDI R1,17",
+        "loop:",
+        "DELAY 3900",
+        "DJNZ R1,loop",
+        "HIGH P1",
+        "NOP",
+        "NOP",
+        "NOP",
+        "HALT",
+    ])
+    s.pins(66400, drive=0, mask=0)
+    s.idle()
+    s.status()
+    s.write(2, 28, 0x80)
+    s.read(2, 29, 0x4002)       # trace_ts_ovf=1 (bit 14), trace_ptr=2
+    s.write(2, 30, 2)
+    s.read(2, 31, 0x03, 0x00ff) # edge 1 low byte = samples=0x03
+    s.write(2, 30, 3)
+    s.read(2, 31, 0xffff)       # clamped at 0xFFFF (did not wrap)
+    s.write(2, 28, 0x10)
+    s.read(2, 29, 0x0000)
+
     # Exercise prescalers div=01 (/16), div=10 (/256), div=11 (/4096)
     for div_bits, delay_cyc, exp_ts in [(1, 48, 3), (2, 10, 0), (3, 10, 0)]:
         ctrl_val = 0x11 | (div_bits << 5)
