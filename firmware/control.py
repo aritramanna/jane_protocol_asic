@@ -433,7 +433,8 @@ def control(s):
     s.status()
     s.read(2, 11, 0x99)
 
-    # 8) Dedicated 1024x16 trace buffer (CSR 28..31): record pin edges and read back.
+    # 8) Dedicated 512x32 trace buffer (CSR 28..31): record {ts[15:0], pc, samples}
+    #    in 1 cycle (even = {pc, samples}, odd = ts[15:0]).
     s.start("trace_buffer_edges", [
         "NOP",              # let initial pad levels settle through 2-FF sync
         "NOP",
@@ -459,40 +460,46 @@ def control(s):
     s.status()
     s.write(2, 28, 0x00)    # disable trace for clean readback
     s.read(2, 29, 3)        # 3 pin-edge samples captured (trace_ptr == 3)
-    s.write(2, 30, 0)       # trace_read_addr = 0
+    s.write(2, 30, 0)       # entry 0 low word ({pc, samples})
     s.read(2, 31, 0x01, 0x00ff)  # low byte = samples (P0=1)
-    s.write(2, 30, 1)
+    s.write(2, 30, 1)       # entry 0 high word (ts[15:0])
+    s.read(2, 31, 0x0003)   # ts0 = 3 (CSRW->edge0=3 cycles after enable)
+    s.write(2, 30, 2)       # entry 1 low word
     s.read(2, 31, 0x03, 0x00ff)  # low byte = samples (P1|P0=3)
-    s.write(2, 30, 2)
+    s.write(2, 30, 3)       # entry 1 high word
+    s.read(2, 31, 0x0007)   # ts1 = 7 (ts1 - ts0 = 4 exact clocks)
+    s.write(2, 30, 4)       # entry 2 low word
     s.read(2, 31, 0x02, 0x00ff)  # low byte = samples (P1=2)
+    s.write(2, 30, 5)       # entry 2 high word
+    s.read(2, 31, 0x000b)   # ts2 = 11 (ts2 - ts1 = 4 exact clocks)
 
-    # 9) Trace buffer stop-on-full (wrap=0) and ring wrap (wrap=1) across 1024 entries.
+    # 9) Trace buffer stop-on-full (wrap=0) and ring wrap (wrap=1) across 512 entries.
     s.start("trace_full_and_wrap", [
         "LDI R0,0x19",      # bit4=clear, mode=10 (every cycle), wrap=0, en=1
         "CSRW R0,28",       # CSR_TRACE_CTRL
-        "DELAY 1030",       # >1024 cycles -> fills buffer and freezes at 1023
+        "DELAY 520",        # >512 cycles -> fills buffer and freezes at 511
         "HALT",
     ])
-    s.pins(1040, drive=0, mask=0)
+    s.pins(530, drive=0, mask=0)
     s.idle()
     s.status()
     s.write(2, 28, 0x00)
-    s.read(2, 29, 0x83ff)        # trace_full=1, trace_ptr=1023
+    s.read(2, 29, 0x81ff)        # trace_full=1, trace_ptr=511
     s.write(2, 30, 0)
-    s.read(2, 31, 0x0200, 0xff00)  # entry 0 preserved (pc=2, DELAY 1030)
+    s.read(2, 31, 0x0200, 0xff00)  # entry 0 preserved (pc=2, DELAY 520)
 
-    # Same program with wrap=1 (0x1B): wraps past 1023 cleanly.
+    # Same program with wrap=1 (0x1B): wraps past 511 cleanly.
     s.start("trace_wrap_mode", [
         "LDI R0,0x1b",      # bit4=clear, mode=10 (every cycle), wrap=1, en=1
         "CSRW R0,28",
-        "DELAY 1030",       # 1030 writes -> wraps once (1030 - 1024 = 6)
+        "DELAY 520",        # 520 writes -> wraps once (520 - 512 = 8)
         "HALT",
     ])
-    s.pins(1040, drive=0, mask=0)
+    s.pins(530, drive=0, mask=0)
     s.idle()
     s.status()
     s.write(2, 28, 0x00)
-    s.read(2, 29, 0x8006, 0x8000)  # trace_full=1 after wrapping
+    s.read(2, 29, 0x8008, 0x8000)  # trace_full=1 after wrapping
 
     # 10) Trace buffer stall-only mode (mode=01): records only stalled cycles.
     s.start("trace_stall_mode", [
@@ -609,8 +616,8 @@ def control(s):
     s.read(2, 29, 4)        # 1 edge + 3 stalled cycles = 4 entries
     s.write(2, 30, 0)
     s.read(2, 31, 0x01, 0x00ff)  # entry 0 captured P0=1 edge
-    s.write(2, 30, 1)
-    s.read(2, 31, 0x0901)        # entry 1 captured DELAY 4 stall (pc=9, P0=1)
+    s.write(2, 30, 2)
+    s.read(2, 31, 0x0901)        # entry 1 low word: DELAY 4 stall (pc=9, P0=1)
 
     # 15) Exact top-of-DMEM boundary (base=1023, size=16 -> end_address == 16384).
     tx_top = profile(mask=1, pins=0, code=0, period=4, size=16, base=1023)
@@ -810,64 +817,74 @@ def control(s):
     s.idle(event=True)
     s.status(cause=2)
 
-    # 20) Timestamped trace mode (CSR 28[5]=1): single-word {ts_delta, samples},
-    #     prescaler div=00 (/1), exact delta measurement, and no overflow.
+    # 20) Unified 512x32 trace record {ts[15:0], pc[7:0], samples[7:0]} with
+    #     free-running 16-bit timestamp (div=00 /1) and back-to-back single-cycle
+    #     edge capture (zero drops, exact +1 clock delta).
     s.start("trace_ts_delta_div1", [
         "NOP",
         "NOP",
         "NOP",
-        "LDI R0,0x31",      # clear=1, ts_mode=1, div=00(/1), mode=00(edges), en=1
+        "LDI R0,0x11",      # clear=1, div=00(/1), mode=00(edges), en=1
         "CSRW R0,28",
-        "HIGH P0",          # edge 0: P0=1
-        "NOP",              # 4 NOPs -> 4 cycles gap to edge 1
+        "HIGH P0",          # edge 0: P0=1 (t0)
+        "HIGH P1",          # edge 1: P1|P0=3 (t0+1, back-to-back!)
+        "LOW P0",           # edge 2: P1=2 (t0+2, back-to-back!)
+        "NOP",              # 4 NOPs -> 5 cycles from edge 2 to edge 3
         "NOP",
         "NOP",
         "NOP",
-        "HIGH P1",          # edge 1: P1|P0=3 (delta == 4!)
+        "HIGH P2",          # edge 3: P2|P1=6 (t0+7)
         "NOP",
         "NOP",
         "NOP",
         "HALT",
     ])
-    s.pins(22, drive=0, mask=0)
+    s.pins(24, drive=0, mask=0)
     s.idle()
     s.status()
-    s.write(2, 28, 0x20)        # disable trace, keep ts_mode=1
-    s.read(2, 29, 0x0002)       # trace_ptr=2, trace_ts_ovf=0, trace_full=0
-    s.write(2, 30, 0)
-    s.read(2, 31, 0x01, 0x00ff) # edge 0 low byte = P0 (0x01)
-    s.write(2, 30, 1)
-    s.read(2, 31, 0x0403)       # edge 1: delta=4, samples=0x03
+    s.write(2, 28, 0x00)        # disable trace for clean readback
+    s.read(2, 29, 0x0004)       # trace_ptr=4, trace_ts_ovf=0, trace_full=0
+    for idx, exp_samp, exp_ts in [(0, 0x01, 3), (1, 0x03, 4), (2, 0x02, 5), (3, 0x06, 10)]:
+        s.write(2, 30, 2 * idx)
+        s.read(2, 31, exp_samp, 0x00ff)
+        s.write(2, 30, 2 * idx + 1)
+        s.read(2, 31, exp_ts)
 
-    # 21) Timestamped trace saturation (0xFF) + sticky CSR 29[14] + clear strobe,
-    #     plus prescaler modes div=01 (/16), div=10 (/256), and div=11 (/4096).
+    # 21) Free-running 16-bit timestamp rollover (0xFFFF -> 0x0000) sets sticky
+    #     CSR 29[14] (trace_ts_ovf), cleared by CSR 28[4], plus prescalers
+    #     div=01 (/16), div=10 (/256), and div=11 (/4096) in CSR 28[6:5].
     s.start("trace_ts_ovf_and_prescalers", [
         "NOP",
         "NOP",
         "NOP",
-        "LDI R0,0x31",      # clear=1, ts_mode=1, div=00(/1), edges, en=1
+        "LDI R0,0x11",      # clear=1, div=00(/1), edges, en=1
         "CSRW R0,28",
-        "HIGH P0",          # edge 0 (before long delay)
-        "DELAY 270",        # >255 cycles -> delta saturates at 0xFF
-        "HIGH P1",          # edge 1 -> logs 0xFF03 and sets trace_ts_ovf=1
+        "HIGH P0",          # edge 0 (before >65536-cycle loop)
+        "LDI R1,17",        # 17 iterations
+        "loop:",
+        "DELAY 3900",       # 17 * 3900 + loop overhead > 65536 cycles
+        "DJNZ R1,loop",
+        "HIGH P1",          # edge 1 -> after 16-bit wrap, sets trace_ts_ovf=1
         "NOP",
         "NOP",
         "NOP",
         "HALT",
     ])
-    s.pins(290, drive=0, mask=0)
+    s.pins(66400, drive=0, mask=0)
     s.idle()
     s.status()
-    s.write(2, 28, 0x20)
+    s.write(2, 28, 0x00)
     s.read(2, 29, 0x4002)       # trace_ts_ovf=1 (bit 14), trace_ptr=2
-    s.write(2, 30, 1)
-    s.read(2, 31, 0xFF03)       # saturated 0xFF sentinel + samples=0x03
-    s.write(2, 28, 0x10)        # clear strobe clears ptr, full, AND ts_ovf
+    s.write(2, 30, 2)
+    s.read(2, 31, 0x03, 0x00ff) # edge 1 low byte = samples=0x03
+    s.write(2, 30, 3)
+    s.read(2, 31, 802)          # (3 + 1 + 16*3902 + 3901 + 1) mod 65536 = 802
+    s.write(2, 28, 0x10)        # clear strobe clears ptr, full, ts, AND ts_ovf
     s.read(2, 29, 0x0000)
 
     # Exercise prescalers div=01 (/16), div=10 (/256), div=11 (/4096)
-    for div_bits, delay_cyc, exp_hi in [(1, 48, 0x03), (2, 10, 0x00), (3, 10, 0x00)]:
-        ctrl_val = 0x31 | (div_bits << 6)
+    for div_bits, delay_cyc, exp_ts in [(1, 48, 3), (2, 10, 0), (3, 10, 0)]:
+        ctrl_val = 0x11 | (div_bits << 5)
         s.start(f"trace_ts_div_{div_bits}", [
             "NOP",
             "NOP",
@@ -885,10 +902,12 @@ def control(s):
         s.pins(delay_cyc + 20, drive=0, mask=0)
         s.idle()
         s.status()
-        s.write(2, 28, 0x20 | (div_bits << 6))
+        s.write(2, 28, div_bits << 5)
         s.read(2, 29, 0x0002)   # 2 edges, trace_ts_ovf=0
-        s.write(2, 30, 1)
-        s.read(2, 31, (exp_hi << 8) | 0x03)
+        s.write(2, 30, 2)
+        s.read(2, 31, 0x03, 0x00ff)
+        s.write(2, 30, 3)
+        s.read(2, 31, exp_ts)
 
     # 22) Post-signoff RTL audit regression tests (BUG-28 through BUG-33):
     #     - BUG-28: Manchester RX period=4 rejected when correct!=0, accepted when correct=0

@@ -20,8 +20,10 @@ project:
     - "stream_rx.sv"
     - "stream_tx.sv"
     - "swd_target.sv"
+    - "trace_ram.sv"
     - "word_ram.sv"
     - "RM_IHPSG13_1P_1024x16_c2_bm_bist.v"
+    - "RM_IHPSG13_1P_512x32_c2_bm_bist.v"
 pinout:
   ui[0]: "SPI SCLK"
   ui[1]: "SPI MOSI"

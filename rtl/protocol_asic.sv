@@ -27,7 +27,7 @@ module protocol_asic #(
     parameter int ADDR_W        = 8,
     parameter int PAGE_W        = 2,
     parameter int DMEM_ADDR_W   = 10,
-    parameter int TRACE_ADDR_W  = 10,
+    parameter int TRACE_ADDR_W  = 9,
     parameter int NUM_REGS      = 16,
     parameter int NUM_PINS      = 8,
     parameter int STACK_DEPTH   = 16,
@@ -110,12 +110,13 @@ module protocol_asic #(
     logic [NUM_PINS-1:0] trig_mask, prev_samples;
     logic stall_out, brk_hit_out, trig_irq;
     logic trace_en, trace_wrap, trace_full, trace_pin_edge, trace_trig, trace_write;
-    logic trace_ts_mode, trace_ts_ovf, trace_tick;
+    logic trace_ts_ovf, trace_tick;
     logic [1:0] trace_mode, trace_ts_div;
     logic [11:0] trace_pre, trace_pre_lim;
-    logic [7:0] trace_ts_delta;
-    logic [TRACE_ADDR_W-1:0] trace_ptr, trace_read_addr;
-    logic [DATA_W-1:0] trace_data;
+    logic [15:0] trace_ts;
+    logic [TRACE_ADDR_W-1:0] trace_ptr;
+    logic [TRACE_ADDR_W:0] trace_read_addr;
+    logic [31:0] trace_data;
     logic [NUM_PINS-1:0] event_mask, open_drain;
     logic [2:0] side_pin;
     logic [MSG_W-1:0] message;
@@ -270,7 +271,7 @@ module protocol_asic #(
     );
 
     // -------------------------------------------------------------------------
-    // Single-port SRAMs: instruction (1024x16), packet (1024x16), trace (1024x16)
+    // Single-port SRAMs: instruction (1024x16), packet (1024x16), trace (512x32)
     // -------------------------------------------------------------------------
     word_ram #(
         .ADDR_W(ADDR_W + PAGE_W),
@@ -289,13 +290,13 @@ module protocol_asic #(
         .address(tx_busy ? tx_addr : rx_busy ? rx_addr : running ? ram_addr : {data_page, address}),
         .write_data(running && rx_write ? rx_word : write_value), .read_data(ram_data)
     );
-    word_ram #(
+    trace_ram #(
         .ADDR_W(TRACE_ADDR_W),
-        .DATA_W(DATA_W)
+        .DATA_W(32)
     ) trace_memory (
         .clk, .write_enable(trace_write),
-        .address(trace_write ? trace_ptr : trace_read_addr),
-        .write_data(trace_ts_mode ? {trace_ts_delta, samples} : {pc, samples}),
+        .address(trace_write ? trace_ptr : trace_read_addr[TRACE_ADDR_W:1]),
+        .write_data({trace_ts, pc, samples}),
         .read_data(trace_data)
     );
 
@@ -324,10 +325,9 @@ module protocol_asic #(
             trace_en <= 1'b0;
             trace_wrap <= 1'b0;
             trace_mode <= 2'b00;
-            trace_ts_mode <= 1'b0;
             trace_ts_div <= 2'b00;
             trace_pre <= 12'd0;
-            trace_ts_delta <= 8'd0;
+            trace_ts <= 16'd0;
             trace_ts_ovf <= 1'b0;
             trace_ptr <= '0;
             trace_full <= 1'b0;
@@ -355,10 +355,9 @@ module protocol_asic #(
             trace_en <= 1'b0;
             trace_wrap <= 1'b0;
             trace_mode <= 2'b00;
-            trace_ts_mode <= 1'b0;
             trace_ts_div <= 2'b00;
             trace_pre <= 12'd0;
-            trace_ts_delta <= 8'd0;
+            trace_ts <= 16'd0;
             trace_ts_ovf <= 1'b0;
             trace_ptr <= '0;
             trace_full <= 1'b0;
@@ -366,21 +365,19 @@ module protocol_asic #(
         end else begin
             prev_samples <= samples;
             if (trace_write) begin
-                trace_pre      <= 12'd0;
-                trace_ts_delta <= 8'd0;
-                if (trace_ts_mode && trace_ts_delta == 8'hff)
-                    trace_ts_ovf <= 1'b1;
                 if (trace_ptr == {TRACE_ADDR_W{1'b1}}) begin
                     trace_full <= 1'b1;
                     if (trace_wrap) trace_ptr <= '0;
                 end else begin
                     trace_ptr <= trace_ptr + 1'b1;
                 end
-            end else if (running && trace_en && trace_ts_mode && (!trace_full || trace_wrap)) begin
+            end
+            if (running && trace_en && (!trace_full || trace_wrap)) begin
                 if (trace_tick) begin
                     trace_pre <= 12'd0;
-                    if (trace_ts_delta != 8'hff)
-                        trace_ts_delta <= trace_ts_delta + 1'b1;
+                    trace_ts  <= trace_ts + 16'd1;
+                    if (trace_ts == 16'hffff)
+                        trace_ts_ovf <= 1'b1;
                 end else begin
                     trace_pre <= trace_pre + 12'd1;
                 end
@@ -425,20 +422,19 @@ module protocol_asic #(
                     end
                     ADDR_W'(CSR_TRIG_MASK): trig_mask <= write_value[NUM_PINS-1:0];
                     ADDR_W'(CSR_TRACE_CTRL): begin
-                        trace_en      <= write_value[0];
-                        trace_wrap    <= write_value[1];
-                        trace_mode    <= write_value[3:2];
-                        trace_ts_mode <= write_value[5];
-                        trace_ts_div  <= write_value[7:6];
+                        trace_en     <= write_value[0];
+                        trace_wrap   <= write_value[1];
+                        trace_mode   <= write_value[3:2];
+                        trace_ts_div <= write_value[6:5];
                         if (write_value[4]) begin
-                            trace_ptr      <= '0;
-                            trace_full     <= 1'b0;
-                            trace_pre      <= 12'd0;
-                            trace_ts_delta <= 8'd0;
-                            trace_ts_ovf   <= 1'b0;
+                            trace_ptr    <= '0;
+                            trace_full   <= 1'b0;
+                            trace_pre    <= 12'd0;
+                            trace_ts     <= 16'd0;
+                            trace_ts_ovf <= 1'b0;
                         end
                     end
-                    ADDR_W'(CSR_TRACE_ADDR): trace_read_addr <= write_value[TRACE_ADDR_W-1:0];
+                    ADDR_W'(CSR_TRACE_ADDR): trace_read_addr <= write_value[TRACE_ADDR_W:0];
                     default: ;
                 endcase
             end
@@ -494,10 +490,10 @@ module protocol_asic #(
             ADDR_W'(CSR_NEXT_PAGE): csr_data = {{(DATA_W-PAGE_W){1'b0}}, next_page};
             ADDR_W'(CSR_BRK_CTRL): csr_data = {{(DATA_W-ADDR_W-PAGE_W-1){1'b0}}, brk_en, brk_page, brk_pc};
             ADDR_W'(CSR_TRIG_MASK): csr_data = {{(DATA_W-NUM_PINS){1'b0}}, trig_mask};
-            ADDR_W'(CSR_TRACE_CTRL): csr_data = {{(DATA_W-8){1'b0}}, trace_ts_div, trace_ts_mode, 1'b0, trace_mode, trace_wrap, trace_en};
+            ADDR_W'(CSR_TRACE_CTRL): csr_data = {{(DATA_W-7){1'b0}}, trace_ts_div, 1'b0, trace_mode, trace_wrap, trace_en};
             ADDR_W'(CSR_TRACE_PTR): csr_data = {trace_full, trace_ts_ovf, {(DATA_W-TRACE_ADDR_W-2){1'b0}}, trace_ptr};
-            ADDR_W'(CSR_TRACE_ADDR): csr_data = {{(DATA_W-TRACE_ADDR_W){1'b0}}, trace_read_addr};
-            ADDR_W'(CSR_TRACE_DATA): csr_data = trace_data;
+            ADDR_W'(CSR_TRACE_ADDR): csr_data = {{(DATA_W-TRACE_ADDR_W-1){1'b0}}, trace_read_addr};
+            ADDR_W'(CSR_TRACE_DATA): csr_data = trace_read_addr[0] ? trace_data[31:16] : trace_data[15:0];
             default: csr_data = (csr_addr >= 32 && csr_addr < ADDR_W'(PROFILE_END)) ?
                 profiles[config_slot][(csr_addr[4:0]*16) +: 16] : 16'b0;
         endcase

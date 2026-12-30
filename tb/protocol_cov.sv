@@ -168,19 +168,20 @@ covergroup cg_ext_features;
         iff (dut.running && dut.core.op == OP_GPIO) {
         bins hit = {1};
     }
-    cp_trace_ts_mode: coverpoint dut.trace_ts_mode iff (dut.trace_write) {
-        bins pc_mode = {0};
-        bins ts_mode = {1};
+    cp_trace_half: coverpoint dut.trace_read_addr[0]
+        iff (!dut.running && dut.host_read != 0 && dut.space == 2 && dut.address == 31) {
+        bins lo_pc_samples = {0};
+        bins hi_timestamp  = {1};
     }
     cp_trace_ts_div: coverpoint dut.trace_ts_div
-        iff (dut.running && dut.trace_en && dut.trace_ts_mode) {
+        iff (dut.running && dut.trace_en) {
         bins d1    = {0};
         bins d16   = {1};
         bins d256  = {2};
         bins d4096 = {3};
     }
     cp_trace_ts_ovf: coverpoint dut.trace_ts_ovf
-        iff (dut.running && dut.trace_en && dut.trace_ts_mode) {
+        iff (dut.running && dut.trace_en) {
         bins clear = {0};
         bins ovf   = {1};
     }
