@@ -25,7 +25,7 @@ covergroup cg_isa;
     cp_op: coverpoint dut.core.op {
         bins all_ops[] = {[0:15]};
     }
-    cp_sys: coverpoint dut.core.insn[11:8] iff (dut.core.op == OP_SYS) {
+    cp_sys: coverpoint dut.core.ex_insn[11:8] iff (dut.core.op == OP_SYS) {
         bins halt   = {0};
         bins nop    = {1};
         bins mark   = {2};
@@ -46,10 +46,10 @@ covergroup cg_isa;
     cp_bit: coverpoint dut.core.fn iff (dut.core.op == OP_BIT) {
         bins all_fn[] = {[0:7]};
     }
-    cp_br_cond: coverpoint dut.core.insn[11:8] iff (dut.core.op == OP_BR) {
+    cp_br_cond: coverpoint dut.core.ex_insn[11:8] iff (dut.core.op == OP_BR) {
         bins all_cond[] = {[0:15]};
     }
-    cp_br_taken: coverpoint dut.core.conditions[dut.core.insn[11:8]]
+    cp_br_taken: coverpoint dut.core.conditions[dut.core.ex_insn[11:8]]
         iff (dut.core.op == OP_BR) {
         bins not_taken = {0};
         bins taken     = {1};
@@ -101,8 +101,8 @@ covergroup cg_paging_mem;
     }
     cx_page_xfer: cross cp_code_page, cp_next_page
         iff (dut.core.retire &&
-             ((dut.core.op == OP_SYS && dut.core.insn[11:8] == 5) ||
-              (dut.core.op == OP_BR && dut.core.conditions[dut.core.insn[11:8]]))) {
+             ((dut.core.op == OP_SYS && dut.core.ex_insn[11:8] == 5) ||
+              (dut.core.op == OP_BR && dut.core.conditions[dut.core.ex_insn[11:8]]))) {
         bins p0_to_p1 = binsof(cp_code_page) intersect {0} && binsof(cp_next_page) intersect {1};
         bins p0_to_p2 = binsof(cp_code_page) intersect {0} && binsof(cp_next_page) intersect {2};
         bins p1_to_p2 = binsof(cp_code_page) intersect {1} && binsof(cp_next_page) intersect {2};

@@ -4,6 +4,7 @@ from vectors import profile
 
 def control(s):
     s.start("host_readback", ["HALT"], {6: 0x45}, {255: 0x1234})
+    s.pins(1)
     s.idle()
     s.read(2, 6, 0x45)
     s.row("partial", 0x01FFBEEF)  # CS raised after the first 31 clocks
@@ -15,6 +16,7 @@ def control(s):
 
     s.start("host_halt_and_restart", ["HIGH P2", "BR ALWAYS,spin", "spin:",
             "BR ALWAYS,spin", "HALT"])
+    s.pins(1)
     s.pins(3, 4, 4)
     s.write(0, 0, 0)  # running writes are ignored
     s.write(3, 0, 0)
@@ -22,10 +24,12 @@ def control(s):
     s.read(0, 0, 0x4280)
     s.write(2, 0, 3)
     s.write(3, 0, 1)
+    s.pins(1)
     s.idle()
     s.status()
 
     s.start("reset_mid_shift", ["LOW P0", "DELAY 4095", "HALT"])
+    s.pins(1)
     s.pins(15, 1)
     s.row("reset")
     s.idle()
@@ -33,7 +37,7 @@ def control(s):
 
     tx = profile(mask=1, period=6, size=16, code=2)
     s.start("reset_mid_packet", ["START TX,0", "JOIN", "HALT"], tx, {0: 0})
-    s.pins(3)
+    s.pins(4)
     s.pins(3, 1, 1)
     s.row("reset")
     s.idle()
@@ -60,7 +64,7 @@ def control(s):
                          ("period", profile(period=2, size=8)),
                          ("empty", profile(period=6))]:
         s.start("stream_bad_" + name, ["START TX,0", "JOIN", "HALT"], config)
-        s.pins(3)
+        s.pins(4)
         s.idle()
         s.status(stream=True, error=1)
 
@@ -70,7 +74,7 @@ def control(s):
     for offset in (-1, 0, 4):
         code = ["LDI R0,1", "ARM 0", "CELL R0", "CELL R1", "DISARM", "HALT"]
         s.start(f"can_resync_{offset}", code, cfg)
-        s.pins(2, drive=2)
+        s.pins(3, drive=2)
         if offset == -1:
             # Two synchronizer clocks place this edge just before the
             # nominal boundary. The new bit begins one clock early.
@@ -99,14 +103,14 @@ def control(s):
         "LOW P0",           # 5
         "RET",              # 6 -> 1, then 2
     ])
-    s.pins(1)               # CALL pulse
+    s.pins(3)               # fill + CALL pulse (2 clks)
     s.pins(1, 1, 1)         # HIGH P0
     s.pins(1, 1, 0)         # LOW P0
-    s.pins(1, 1, 0)         # RET
-    s.pins(1, 1, 0)         # CALL pulse
+    s.pins(2, 1, 0)         # RET (2 clks)
+    s.pins(2, 1, 0)         # CALL pulse (2 clks)
     s.pins(1, 1, 1)         # HIGH P0
     s.pins(1, 1, 0)         # LOW P0
-    s.pins(1, 1, 0)         # RET
+    s.pins(2, 1, 0)         # RET (2 clks)
     s.pins(1, 1, 0, event=True)  # SIGNAL 0x2a
     s.idle(event=True)
     s.status()
@@ -137,21 +141,21 @@ def control(s):
         "TOGGLE P0",        # 16 (P0: 1 -> 0)
         "RET",              # 17 -> 14
     ])
-    s.pins(1)                        # CALL f1
+    s.pins(3)                        # fill + CALL f1 (2)
     s.pins(1, 0x01, 0x01)            # f1: HIGH P0
-    s.pins(1, 0x01, 0x01)            # f1: CALL f2
+    s.pins(2, 0x01, 0x01)            # f1: CALL f2 (2)
     s.pins(1, 0x03, 0x03)            # f2: HIGH P1
-    s.pins(1, 0x03, 0x03)            # f2: CALL f3
+    s.pins(2, 0x03, 0x03)            # f2: CALL f3 (2)
     s.pins(1, 0x07, 0x07)            # f3: HIGH P2
-    s.pins(1, 0x07, 0x07)            # f3: CALL f4
+    s.pins(2, 0x07, 0x07)            # f3: CALL f4 (2)
     s.pins(1, 0x07, 0x06)            # f4: TOGGLE P0
-    s.pins(1, 0x07, 0x06)            # f4: RET -> 14
+    s.pins(2, 0x07, 0x06)            # f4: RET -> 14 (2)
     s.pins(1, 0x07, 0x02)            # f3: LOW P2
-    s.pins(1, 0x07, 0x02)            # f3: RET -> 10
+    s.pins(2, 0x07, 0x02)            # f3: RET -> 10 (2)
     s.pins(1, 0x07, 0x00)            # f2: LOW P1
-    s.pins(1, 0x07, 0x00)            # f2: RET -> 6
+    s.pins(2, 0x07, 0x00)            # f2: RET -> 6 (2)
     s.pins(1, 0x07, 0x00)            # f1: LOW P0
-    s.pins(1, 0x07, 0x00)            # f1: RET -> 1
+    s.pins(2, 0x07, 0x00)            # f1: RET -> 1 (2)
     s.pins(1, 0x0F, 0x08)            # main: HIGH P3
     s.pins(1, 0x0F, 0x08, event=True)  # main: SIGNAL 0x55
     s.idle(event=True)
@@ -170,14 +174,16 @@ def control(s):
         "LOW P0",           # 5
         "RET",              # 6 -> 2
     ])
-    s.pins(2)               # LDI R2,3 + CALL blink
+    s.pins(4)               # fill + LDI R2,3 + CALL blink (2)
     for i in range(3):
         s.pins(1, 1, 1)     # HIGH P0
         s.pins(1, 1, 0)     # LOW P0
-        s.pins(1, 1, 0)     # RET
-        s.pins(1, 1, 0)     # DJNZ
+        s.pins(2, 1, 0)     # RET (2)
         if i < 2:
-            s.pins(1, 1, 0) # CALL blink
+            s.pins(2, 1, 0) # DJNZ taken (2)
+            s.pins(2, 1, 0) # CALL blink (2)
+        else:
+            s.pins(1, 1, 0) # DJNZ fall-through (1)
     s.idle()
     s.status()
 
@@ -192,7 +198,7 @@ def control(s):
         ("ret_underflow", ["RET", "HALT"], 6),
     ]:
         s.start(name, code)
-        s.pins(25, mask=0)
+        s.pins(40, mask=0)
         s.idle(event=True)
         s.status(cause=cause)
 
@@ -240,22 +246,24 @@ def control(s):
         "DELAY 59",         # 11
         "bit:",
         "OUT P0",           # 12
-        "DELAY 58",         # 13
-        "DJNZ R2,bit",      # 14 (1+58+1 = 60 clks/bit)
-        "HIGH P0",          # 15 (stop)
-        "DELAY 58",         # 16
-        "RET",              # 17
+        "DELAY 57",         # 13
+        "DJNZ R2,bit",      # 14 (1+57+2 = 60 clks/bit)
+        "NOP",              # 15 (pad last fall-through DJNZ to 60 clks)
+        "HIGH P0",          # 16 (stop)
+        "DELAY 57",         # 17
+        "RET",              # 18
     ])
+    s.pins(1)               # fill cycle
     s.pins(1, 1, 1)         # HIGH P0 + LDI 'O'
     for idx, byte in enumerate((0x4F, 0x4B, 0x0A)):
-        # CALL(1) + TXLOAD(1) + LDI(1) + LOW(1)
-        s.pins(4, 1, 1)
+        # CALL(2) + TXLOAD(1) + LDI(1) + LOW(1)
+        s.pins(5, 1, 1)
         # Start bit: 60 clks
         s.pins(60, 1, 0)
         # 8 data bits LSB-first: 60 clks each
         for b in range(8):
             s.pins(60, 1, (byte >> b) & 1)
-        # Stop bit: 60 clks (DELAY 58 + RET(1) + next LDI/HALT(1))
+        # Stop bit: 60 clks (DELAY 57 + RET(2) + next LDI/HALT(1))
         s.pins(60, 1, 1)
     s.idle()
     s.status()
@@ -284,20 +292,21 @@ def control(s):
         "DELAY 3",          # 15
         "LOW P0",           # 16 (launch falling)
         "OUT P1",           # 17
-        "DELAY 3",          # 18
-        "DJNZ R2,sclk",     # 19
+        "DELAY 2",          # 18
+        "DJNZ R2,sclk",     # 19 (1+1+2+2 = 6 clks low; last iter is 1+1+2+1 = 5 clks)
         "RET",              # 20
     ])
     # First verify setup + clean completion and CS assertion/deassertion.
+    s.pins(1)               # fill cycle
     s.pins(1, 0x01, 0x00)   # LOW P0 + LOW P3
     s.pins(1, 0x09, 0x00)   # LDI 0xa5
     for idx, byte in enumerate((0xA5, 0x3C)):
-        # idx 0: LDI(1)+CALL(1)+TXLOAD(1)+LDI(1) = 4 clks
-        # idx 1: RET(1)+LDI(1)+CALL(1)+TXLOAD(1)+LDI(1) = 5 clks
+        # idx 0: LDI(1)+CALL(2)+TXLOAD(1)+LDI(1) = 5 clks
+        # idx 1: RET(2)+LDI(1)+CALL(2)+TXLOAD(1)+LDI(1) = 7 clks
         if idx == 0:
-            s.pins(4, 0x09, 0x00)
+            s.pins(5, 0x09, 0x00)
         else:
-            s.pins(5, 0x0B, 0x00)
+            s.pins(7, 0x0B, 0x00)
         # OUT(1)+DELAY4(4) = 5 clks before first rising edge
         s.pins(5, 0x0B, (byte & 1) << 1)
         for b in range(8):
@@ -305,9 +314,9 @@ def control(s):
             nxt = ((byte >> (b + 1)) & 1) << 1 if b < 7 else 0
             s.pins(6, 0x0B, 0x01 | cur)  # SCK=1
             s.pins(1, 0x0B, cur)         # SCK=0, before OUT
-            s.pins(5, 0x0B, nxt)         # SCK=0, after OUT
-    # RET(1) + HIGH P3(1)
-    s.pins(1, 0x0B, 0x00)
+            s.pins(5 if b < 7 else 4, 0x0B, nxt)  # SCK=0, after OUT
+    # RET(2) + HIGH P3(1)
+    s.pins(2, 0x0B, 0x00)
     s.pins(1, 0x0B, 0x08)
     s.idle()
     s.status()
@@ -349,7 +358,7 @@ def control(s):
         "RELEASE P1",       # 27 (STOP: SDA rises while SCL high)
         "RET",              # 28
     ], {6: 3})              # open-drain mask: P0 | P1
-    s.pins(65, drive=3, mask=0)
+    s.pins(80, drive=3, mask=0)
     s.idle(event=True)
     s.status()
     s.read(2, 11, 0x12)
@@ -379,7 +388,7 @@ def control(s):
         "LOW P0",           # 16
         "RET",              # 17
     ])
-    s.pins(32, drive=0, mask=0)
+    s.pins(45, drive=0, mask=0)
     s.idle(event=True)
     s.status()
     s.read(2, 11, 0x34)
@@ -399,7 +408,7 @@ def control(s):
             nested_16.append("HIGH P0")
         nested_16.append("RET")
     s.start("call_ret_nested_16", nested_16)
-    s.pins(60, drive=0, mask=0)
+    s.pins(100, drive=0, mask=0)
     s.idle(event=True)
     s.status()
     s.read(2, 11, 0x55)
@@ -513,7 +522,7 @@ def control(s):
         "JOIN",
         "HALT",
     ], tx_hi)
-    s.pins(7, drive=0, mask=0)  # 4 setup + 3 PRIME cycles
+    s.pins(8, drive=0, mask=0)  # fill + 4 setup + 3 PRIME cycles
     # 8 LSB-first bits of 0xA5 (1,0,1,0,0,1,0,1), 6 clks each
     for b in range(8):
         s.pins(6, 1, (0xA5 >> b) & 1, drive=0)
@@ -538,7 +547,7 @@ def control(s):
         "JOIN",
         "HALT",
     ], tx_long)
-    s.pins(12, drive=0, mask=0)         # 9 setup + START + 2 PRIME cycles
+    s.pins(13, drive=0, mask=0)         # fill + 9 setup + START + 2 PRIME cycles
     s.pins(4096 * 4, drive=0, mask=0)   # skip words 0..255
     for b in range(16):
         s.pins(4, 1, (0xA55A >> b) & 1, drive=0)
@@ -615,7 +624,7 @@ def control(s):
         "JOIN",
         "HALT",
     ], tx_top)
-    s.pins(8, drive=0, mask=0)  # 5 setup + START + 2 PRIME cycles
+    s.pins(9, drive=0, mask=0)  # fill + 5 setup + START + 2 PRIME cycles
     for b in range(16):
         s.pins(4, 1, (0xA55A >> b) & 1, drive=0)
     s.pins(2, drive=0, mask=0)
@@ -735,10 +744,10 @@ def control(s):
         "SIGNAL 0x44",
         "HALT",
     ], tx_msb, {0: 0xA53C})
-    s.pins(3, drive=0, mask=0)          # START + 2 PRIME cycles
+    s.pins(4, drive=0, mask=0)          # fill + START + 2 PRIME cycles
     for b in range(15, -1, -1):         # MSB-first: bit 15 down to bit 0
         s.pins(4, 1, (0xA53C >> b) & 1, drive=0)
-    s.pins(4, drive=0, mask=0)          # JOIN + BR DONE + SIGNAL + HALT
+    s.pins(5, drive=0, mask=0)          # JOIN + BR DONE(2) + SIGNAL + HALT
     s.idle(event=True)
     s.status(stream=True)
     s.read(2, 11, 0x44)
@@ -776,6 +785,7 @@ def control(s):
         "LOW P0,SIDE=0",        # 12: P0=0 driven, P2=0 driven low
         "HALT",                 # 13
     ], {7: 2 << 1})             # side_pin = P2
+    s.pins(1, drive=0)               # fill cycle
     s.pins(1, 0x05, 0x05, drive=0)   # 0: P0=1, P2=1 simultaneously
     s.pins(1, 0x05, 0x00, drive=0)   # 1: P0=0, P2=0 simultaneously
     s.pins(1, 0x05, 0x04, drive=2)   # 2: GET P1 while P2=1

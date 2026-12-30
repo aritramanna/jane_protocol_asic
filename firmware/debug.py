@@ -45,6 +45,7 @@ def debug(s):
     # SWD while the CPU is halted. P7 must be hidden from GPIO in SWD mode and
     # restored when returning to SPI, with P0 remaining available throughout.
     s.start("debug_p7_swd_mux", ["HIGH P0", "HIGH P7", "spin:", "BR ALWAYS,spin"])
+    s.pins(1)
     s.pins(1, oe=0x01, data=0x01)
     s.pins(19, oe=0x81, data=0x81)
     s.mode(1)
@@ -242,8 +243,8 @@ def debug(s):
     # external trigger so the host can finish its serial transaction.
     d = DebugPort(s, "debug_pin_program")
     d.load(["LDI R0,165", "TXLOAD R0", "WAIT LO,P1", "LDI R1,8", "LOW P0",
-            "DELAY 59", "send:", "OUT P0", "DELAY 58", "DJNZ R1,send",
-            "HIGH P0", "DELAY 59", "HALT"])
+            "DELAY 59", "send:", "OUT P0", "DELAY 57", "DJNZ R1,send",
+            "NOP", "HIGH P0", "DELAY 59", "HALT"])
     d.write(CTRL, 0)
     s.pins(4, drive=0)
     for level in [0, 1, 0, 1, 0, 0, 1, 0, 1, 1]:

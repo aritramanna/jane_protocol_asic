@@ -49,7 +49,7 @@ def check_ram(s, data):
 def transmit(s, name, settings, payload, trace):
     program = ["START TX,0", "JOIN", "HALT"]
     s.start(name, program, settings, dict(enumerate(words(payload))))
-    s.pins(3)
+    s.pins(4)
     for ticks, oe, level in trace:
         s.pins(ticks, oe, level)
     s.pins(2)

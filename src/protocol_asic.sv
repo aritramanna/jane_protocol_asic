@@ -135,7 +135,11 @@ module protocol_asic #(
     logic [DATA_W-1:0] rx_word, first_word, second_word, length, since_eop;
     logic tx_busy, rx_busy, tx_done, rx_done, tx_error, rx_error, rx_write;
     logic receiving, last_stream;
-    logic [$clog2(NUM_PROFILES)-1:0] slot;
+    logic [CSR_ADDR_W-1:0] exec_csr_addr;
+    logic exec_is_rx;
+    logic [$clog2(NUM_PROFILES)-1:0] exec_tx_slot, exec_bit_slot;
+    logic [$clog2(NUM_PROFILES)-1:0] tx_slot, rx_slot, bit_slot;
+    logic [NUM_PINS-1:0] owned_bit, owned_tx;
     logic [PROFILE_WORDS*DATA_W-1:0] profiles [0:NUM_PROFILES-1];
     logic [NUM_PINS-1:0] owned;
     logic [CRC_W-1:0] active_crc;
@@ -157,7 +161,8 @@ module protocol_asic #(
     logic config_write;
     logic [DATA_W-1:0] status;
 
-    assign owned = (armed || tx_busy) ? profiles[slot][NUM_PINS-1:0] : '0;
+    // Registered pin-ownership masks eliminate slot[0] daisy-chain fanout to pads.
+    assign owned = armed ? owned_bit : (tx_busy ? owned_tx : '0);
     assign active_crc = !last_stream ? bit_crc : receiving ? rx_crc : tx_crc;
     assign stream_done = last_stream && (receiving ? rx_done : tx_done);
     assign stream_error = last_stream && (receiving ? rx_error : tx_error);
@@ -175,7 +180,7 @@ module protocol_asic #(
     assign clear_rx = rx_clear || pin_clear;
     assign stop = running && control && !host_data[0];
     assign csr_addr = running ?
-        {{(ADDR_W-CSR_ADDR_W){1'b0}}, insn[CSR_ADDR_W-1:0]} :
+        {{(ADDR_W-CSR_ADDR_W){1'b0}}, exec_csr_addr} :
         address;
     // Profile space starts at 0x20 (slot 0: 32..63, slot 1: 64..95).
     assign config_slot = csr_addr[6] ? 1'b1 : 1'b0;
@@ -296,7 +301,11 @@ module protocol_asic #(
     // A launch latches its slot. Profile contents cannot change mid-transfer.
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            slot <= 0;
+            tx_slot <= '0;
+            rx_slot <= '0;
+            bit_slot <= '0;
+            owned_bit <= '0;
+            owned_tx <= '0;
             receiving <= 0;
             last_stream <= 0;
             entry_pc <= 0;
@@ -323,7 +332,11 @@ module protocol_asic #(
             trace_full <= 1'b0;
             trace_read_addr <= '0;
         end else if (system_reset) begin
-            slot <= 0;
+            tx_slot <= '0;
+            rx_slot <= '0;
+            bit_slot <= '0;
+            owned_bit <= '0;
+            owned_tx <= '0;
             receiving <= 0;
             last_stream <= 0;
             entry_pc <= 0;
@@ -372,11 +385,24 @@ module protocol_asic #(
                 end
             end
             if (launch) begin
-                slot <= insn[9 +: $clog2(NUM_PROFILES)];
-                receiving <= insn[11];
+                if (exec_is_rx) begin
+                    rx_slot <= exec_tx_slot;
+                end else begin
+                    tx_slot <= exec_tx_slot;
+                    owned_tx <= profiles[exec_tx_slot][NUM_PINS-1:0];
+                end
+                receiving <= exec_is_rx;
                 last_stream <= 1;
-            end else if (arm || go || cpu_clear) begin
-                slot <= (go || cpu_clear) ? '0 : insn[$clog2(NUM_PROFILES)-1:0];
+            end else if (arm) begin
+                bit_slot <= exec_bit_slot;
+                owned_bit <= profiles[exec_bit_slot][NUM_PINS-1:0];
+                last_stream <= 0;
+            end else if (go || cpu_clear) begin
+                tx_slot <= '0;
+                rx_slot <= '0;
+                bit_slot <= '0;
+                owned_bit <= '0;
+                owned_tx <= '0;
                 last_stream <= 0;
             end
             if (config_write) begin
@@ -503,7 +529,9 @@ module protocol_asic #(
         .WDOG_W(WDOG_W),
         .CAUSE_W(CAUSE_W),
         .MSG_W(MSG_W),
-        .AGE_W(AGE_W)
+        .AGE_W(AGE_W),
+        .CSR_ADDR_W(CSR_ADDR_W),
+        .PROF_IDX_W($clog2(NUM_PROFILES))
     ) core (
         .resume_req, .pause_req, .step_req, .cpu_clear, .pin_clear, .fault_clear,
         .debug_index(swd_address[2 +: REG_IDX_W]), .debug_data, .pc, .paused, .stepping,
@@ -518,7 +546,8 @@ module protocol_asic #(
         .fault_pc, .cause, .message, .age,
         .gpio_data, .gpio_oe, .clear_rise, .clear_fall, .ram_write, .csr_write,
         .ram_addr, .bus_data, .launch, .arm, .disarm, .cell_request,
-        .crc_init, .crc_bit, .clear_run, .operand_bit
+        .crc_init, .crc_bit, .clear_run, .operand_bit,
+        .exec_csr_addr, .exec_is_rx, .exec_tx_slot, .exec_bit_slot
     );
     bit_engine #(
         .DATA_W(DATA_W),
@@ -528,7 +557,7 @@ module protocol_asic #(
         .PROFILE_WORDS(PROFILE_WORDS)
     ) cells_unit (
         .freeze, .clear(bit_clear || pin_clear),
-        .clk, .reset_n, .running, .go, .cfg(profiles[slot]), .samples,
+        .clk, .reset_n, .running, .go, .cfg(profiles[bit_slot]), .samples,
         .arm, .disarm, .cell_request, .operand_bit, .crc_init, .crc_bit, .clear_run,
         .armed, .ready(sample_ready), .sample_bit, .mismatch, .stuff_due,
         .fault(engine_fault), .data(bit_data), .enables(bit_oe), .run_length, .phase,
@@ -542,8 +571,8 @@ module protocol_asic #(
         .PROFILE_WORDS(PROFILE_WORDS)
     ) transmitter (
         .freeze, .clear(clear_tx),
-        .clk, .reset_n, .running, .go, .start(launch && !insn[11]),
-        .cfg(profiles[slot]), .ram_data, .since_eop, .ram_address(tx_addr),
+        .clk, .reset_n, .running, .go, .start(launch && !exec_is_rx),
+        .cfg(profiles[tx_slot]), .ram_data, .since_eop, .ram_address(tx_addr),
         .data(tx_data), .enables(tx_oe), .busy(tx_busy), .done(tx_done),
         .error(tx_error), .crc(tx_crc)
     );
@@ -555,8 +584,8 @@ module protocol_asic #(
         .PROFILE_WORDS(PROFILE_WORDS)
     ) receiver (
         .freeze, .clear(clear_rx),
-        .clk, .reset_n, .running, .go, .start(launch && insn[11]),
-        .cfg(profiles[slot]), .samples, .busy(rx_busy), .done(rx_done),
+        .clk, .reset_n, .running, .go, .start(launch && exec_is_rx),
+        .cfg(profiles[rx_slot]), .samples, .busy(rx_busy), .done(rx_done),
         .error(rx_error), .ram_write(rx_write), .ram_address(rx_addr),
         .ram_word(rx_word), .first_word, .second_word, .length, .since_eop, .crc(rx_crc)
     );

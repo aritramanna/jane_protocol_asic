@@ -68,11 +68,11 @@ def can(s):
         first = code.index("CELL R0") - 1  # one preceding label
         for fault in ("none", "noack", "arbitration"):
             s.start(f"can_tx_{len(payload)}_{fault}", code, profile(**parameters))
-            s.pins(first)
+            s.pins(first + 1)
             if fault == "arbitration":
                 # SOF dominant, then a higher-priority peer wins ID bit 10.
                 s.pins(120, 1, 0, 0)
-                s.pins(98, 1, 1, 0)
+                s.pins(99, 1, 1, 0)
                 s.pins(1)
                 s.pins(1, event=True)
                 s.idle(event=True)

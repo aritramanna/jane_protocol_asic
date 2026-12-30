@@ -9,10 +9,10 @@ def uart(s):
         random_bytes = s.rng.sample([n for n in range(256) if n not in directed], 4)
         for value in directed + random_bytes:
             code = [f"LDI R0,{value}", "TXLOAD R0", "LDI R2,8", "LOW P0",
-                    *delay(period-1), "loop:", "OUT P0", *delay(period-2),
-                    "DJNZ R2,loop", "HIGH P0", *delay(period-1), "HALT"]
+                    *delay(period-1), "loop:", "OUT P0", *delay(period-3),
+                    "DJNZ R2,loop", "NOP", "HIGH P0", *delay(period-1), "HALT"]
             s.start(f"uart_tx_{period}_{value:02x}", code)
-            s.pins(3)
+            s.pins(4)
             for level in [0, *bits(value), 1]:
                 s.pins(period, 1, level)
             s.idle()
@@ -21,7 +21,7 @@ def uart(s):
     # Receive with a 521-clock local period against slightly offset peers.
     for peer, stop in [(516, 1), (521, 1), (526, 1), (521, 0)]:
         code = ["LDI R2,8", "WAIT FALL,P1", "DELAY 780", "again:", "IN P1",
-                "DELAY 519", "DJNZ R2,again", "GET P1,R3", "BR Z,bad",
+                "DELAY 518", "DJNZ R2,again", "GET P1,R3", "BR Z,bad",
                 "RXREAD R0", "ST R0,R7,0", "HALT", "bad:", "SIGNAL 1", "HALT"]
         s.start(f"uart_rx_{peer}_stop{stop}", code, {4: 3000})
         s.pins(12)
@@ -59,7 +59,7 @@ def spi(s):
                              "OUT P1" if i < 7 else "NOP", "DELAY 4"]
             code += ["HIGH P3", "RXREAD R0", "ST R0,R7,0", "HALT"]
             s.start(f"spi_mode{mode}_{tx:02x}", code, {7: 1})
-            s.pins(setup)
+            s.pins(setup + 1)
             s.pins(1, 1, polarity)
             s.pins(1, 9, polarity)
             mosi = list(reversed(bits(tx)))
@@ -91,7 +91,7 @@ def i2c(s):
             address = 0xA0 | reading
             data = 0x96 if stretch <= 90 else s.rng.randrange(256)
             code = ["WAIT HI,P0", "WAIT HI,P1", "LOW P1", f"DELAY {low-1}"]
-            trace = [(2, 0, 3), (low, 2, 3)]
+            trace = [(3, 0, 3), (low, 2, 3)]
             old_sda = 0
             for byte in range(1 if nack else 2):
                 octet = address if byte == 0 else data
@@ -163,6 +163,7 @@ def jtag(s):
                      "HIGH P3" if select else "LOW P3", "DELAY 9", "HIGH P0",
                      "NOP", "IN P2" if shifting else "NOP", "DELAY 9"]
             level = select << 3 | tdi << 1
+            trace += [(1, 11 if i else 0, previous, tdo << 2)] if i == 0 else []
             trace += [(1, 11 if i else 1, previous, tdo << 2),
                       (1, 11 if i else 3, previous & 8 | tdi << 1, tdo << 2),
                       (10, 11, level, tdo << 2), (12, 11, level | 1, tdo << 2)]
@@ -228,7 +229,8 @@ def swd(s):
             cycle(sample="IN P1", tail=tail)
             lanes.append((None, bit))
         # Fit loop setup and the conditional branch into the final ACK clock.
-        code[-1:] = ["LDI R5,15", "PARCLR", "DELAY 21", "BR NZ,reject"]
+        # Taken BR takes 2 clocks in the 2-stage pipeline; fall-through + NOP matches it.
+        code[-1:] = ["LDI R5,15", "PARCLR", "DELAY 20", "BR NZ,reject", "NOP"]
         if not read:
             cycle(tail=["TXLOAD R1"])
         for word in (1, 2):
@@ -236,7 +238,7 @@ def swd(s):
             sample = "IN P1" if read else "NOP"
             code.append(f"word{word}:")
             cycle(action, sample)
-            code[-1:] = ["DELAY 26", f"DJNZ R5,word{word}"]
+            code[-1:] = ["DELAY 25", f"DJNZ R5,word{word}", "NOP"]
             if read:
                 tail = ["RXREAD R0", f"ST R0,R7,{word}"]
             else:
@@ -261,7 +263,7 @@ def swd(s):
             lanes += [(bit, 1) for bit in bits(payload, 32) + [parity]]
 
         s.start(f"swd_read{read}_ack{ack}_corrupt{corrupt}", code)
-        s.pins(setup)
+        s.pins(setup + 1)
         prev = None
         for host, target in lanes:
             s.pins(1, 1 if prev is None else 3, (prev or 0) << 1, target << 1)

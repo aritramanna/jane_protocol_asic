@@ -3,22 +3,24 @@
 // Author      : Aritra Manna
 // Date        : 2026-12-26
 // Module      : sequencer
-// Description : Single-issue, non-pipelined 16-bit protocol sequencer:
-//               1. Executes 16-bit instructions with a parameterized register
-//                  file (default 16 x 16-bit) and deterministic 1-cycle GPIO,
-//                  ALU, shift, branch, and CSR operations.
-//               2. Includes a parameterized hardware return stack (default 16
-//                  entries of {code_page, return_pc}) for 1-cycle cross-page
-//                  CALL/RET with overflow/underflow fault capture (FAULT_STACK).
-//               3. Supports 4 x 256-word IMEM paging via code_page/next_page,
-//                  1024-word DMEM addressing, hardware breakpoint (brk_en/page/pc
-//                  with brk_skip on resume/step), and programmable trig_mask.
+// Description : Single-issue, 2-stage pipelined (IF | EX) 16-bit protocol sequencer:
+//               1. Stage 1 (IF) drives next_imem_addr into synchronous IMEM and
+//                  registers {ex_insn, ex_pc, ex_page, ex_valid} so SRAM clk-to-Q
+//                  is isolated from decode, ALU, branch, and CSR paths.
+//               2. Stage 2 (EX) executes 16-bit instructions in 1 cycle with a
+//                  shared 2R/1W register file (16 x 16-bit) and zero data hazards;
+//                  taken BR/DJNZ/CALL/RET flush IF (2 cycles total), while
+//                  not-taken branches and stalled instructions have zero bubbles.
+//               3. Includes a parameterized hardware return stack (default 16
+//                  entries of {code_page, return_pc}) for cross-page CALL/RET
+//                  with overflow/underflow fault capture (FAULT_STACK).
 //               4. Provides cycle-accurate blocking primitives (WAIT, DELAY,
 //                  AT, JOIN, CELL) guarded by a programmable stall watchdog.
 //                  Captures first fault cause and fault_pc; stalled opcodes
-//                  re-fetch cleanly and can never retire twice.
+//                  hold cleanly in EX and can never retire twice.
 // Clock/Reset : clk, active-low async reset_n; next_imem_addr drives IMEM directly.
-// Notes       : A stalled instruction re-fetches and cannot retire twice.
+// Notes       : Exports ex_insn-derived exec_* sidebands so raw SRAM insn never
+//               fans out into CSRs, stream engines, or host MISO.
 // =============================================================================
 module sequencer #(
     parameter int DATA_W      = 16,
@@ -38,7 +40,9 @@ module sequencer #(
     parameter int WDOG_W      = 24,
     parameter int CAUSE_W     = 8,
     parameter int MSG_W       = 8,
-    parameter int AGE_W       = 16
+    parameter int AGE_W       = 16,
+    parameter int CSR_ADDR_W  = 7,
+    parameter int PROF_IDX_W  = 1
 ) (
     input  logic                        clk,
     input  logic                        reset_n,
@@ -111,7 +115,11 @@ module sequencer #(
     output logic                        crc_init,
     output logic                        crc_bit,
     output logic                        clear_run,
-    output logic                        operand_bit
+    output logic                        operand_bit,
+    output logic [CSR_ADDR_W-1:0]       exec_csr_addr,
+    output logic                        exec_is_rx,
+    output logic [PROF_IDX_W-1:0]       exec_tx_slot,
+    output logic [PROF_IDX_W-1:0]       exec_bit_slot
 );
     localparam int REG_IDX_W   = $clog2(NUM_REGS);
     localparam int PIN_IDX_W   = $clog2(NUM_PINS);
@@ -119,15 +127,21 @@ module sequencer #(
     localparam int STACK_PTR_W = $clog2(STACK_DEPTH) + 1;
 
     // -------------------------------------------------------------------------
-    // Local signal declarations
+    // Local signal declarations (2-stage IF | EX pipeline)
     // -------------------------------------------------------------------------
+    localparam logic [INSN_W-1:0] NOP_INSN = 16'h0100;
+
+    logic [INSN_W-1:0]      ex_insn;
+    logic [ADDR_W-1:0]      fetch_pc, ex_pc;
+    logic [PAGE_W-1:0]      ex_page;
+    logic                   ex_valid;
     logic [DATA_W-1:0]      regs [0:NUM_REGS-1];
     logic [DATA_W-1:0]      tx, rx;
     logic                   zero, carry, parity;
     logic [WDOG_W-1:0]      elapsed;
     logic [DELAY_W-1:0]     delay_left;
     logic                   load_pending;
-    // Hardware return stack holds {code_page, return_pc} for 1-cycle CALL/RET.
+    // Hardware return stack holds {code_page, return_pc} for cross-page CALL/RET.
     logic [PAGE_W+ADDR_W-1:0] ret_stack [0:STACK_DEPTH-1];
     logic [STACK_PTR_W-1:0]   sp;
     logic [PAGE_W+ADDR_W-1:0] pop_entry;
@@ -166,46 +180,52 @@ module sequencer #(
     logic                   pin_write;
     logic                   halt;
     logic                   stall, retire;
-    logic [ADDR_W-1:0]      next_pc;
+    logic                   branch_taken;
+    logic [PAGE_W+ADDR_W-1:0] branch_target;
     logic [CAUSE_W-1:0]     fault;
     logic [DATA_W:0]        alu;
 
     // -------------------------------------------------------------------------
-    // Continuous assignments
+    // Continuous assignments (all decode strictly from registered ex_insn)
     // -------------------------------------------------------------------------
-    assign debug_data  = regs[debug_index];
-    assign op          = insn[INSN_W-1 -: OP_W];
-    assign fn          = insn[INSN_W-OP_W-1 -: FN_W];
-    assign imm_reg     = insn[INSN_W-OP_W-1 -: REG_IDX_W];
-    assign dst         = insn[INSN_W-OP_W-FN_W-1 -: REG_IDX_W];
-    assign pin         = insn[INSN_W-OP_W-FN_W-1 -: PIN_IDX_W];
-    assign src         = (op == asic_pkg::OP_GPIO) ? insn[2 +: REG_IDX_W]
-                                         : insn[1 +: REG_IDX_W];
-    assign mem_reg     = insn[INSN_W-OP_W-2 -: REG_IDX_W];
-    assign mem_base    = insn[MEM_OFF_W +: REG_IDX_W];
-    assign mem_off     = insn[MEM_OFF_W-1:0];
-    assign wait_pin    = insn[7 +: PIN_IDX_W];
-    assign imm         = {{(DATA_W-IMM_W){insn[IMM_W-1]}}, insn[IMM_W-1:0]};
-    assign target_age  = {{(AGE_W-DELAY_W){1'b0}}, insn[DELAY_W-1:0]};
-    assign address_sum = {1'b0, rd_val_b} +
-                         {{(DATA_W+1-MEM_OFF_W){1'b0}}, mem_off};
-    assign tx_bit      = msb_first ? tx[15] : tx[0];
-    assign pending     = |((rising | falling) & (event_mask | trig_mask));
-    assign pop_entry   = ret_stack[sp[STACK_IDX_W-1:0] - STACK_IDX_W'(1)];
-    assign brk_hit     = brk_en && ({code_page, pc} == {brk_page, brk_pc}) && !brk_skip;
-    assign brk_hit_out = brk_hit;
-    assign stall_out   = stall;
-    assign conditions  = {
+    assign pc            = ex_valid ? ex_pc : fetch_pc;
+    assign debug_data    = regs[debug_index];
+    assign exec_csr_addr = ex_insn[CSR_ADDR_W-1:0];
+    assign exec_is_rx    = ex_insn[11];
+    assign exec_tx_slot  = ex_insn[9 +: PROF_IDX_W];
+    assign exec_bit_slot = ex_insn[PROF_IDX_W-1:0];
+    assign op            = ex_insn[INSN_W-1 -: OP_W];
+    assign fn            = ex_insn[INSN_W-OP_W-1 -: FN_W];
+    assign imm_reg       = ex_insn[INSN_W-OP_W-1 -: REG_IDX_W];
+    assign dst           = ex_insn[INSN_W-OP_W-FN_W-1 -: REG_IDX_W];
+    assign pin           = ex_insn[INSN_W-OP_W-FN_W-1 -: PIN_IDX_W];
+    assign src           = (op == asic_pkg::OP_GPIO) ? ex_insn[2 +: REG_IDX_W]
+                                           : ex_insn[1 +: REG_IDX_W];
+    assign mem_reg       = ex_insn[INSN_W-OP_W-2 -: REG_IDX_W];
+    assign mem_base      = ex_insn[MEM_OFF_W +: REG_IDX_W];
+    assign mem_off       = ex_insn[MEM_OFF_W-1:0];
+    assign wait_pin      = ex_insn[7 +: PIN_IDX_W];
+    assign imm           = {{(DATA_W-IMM_W){ex_insn[IMM_W-1]}}, ex_insn[IMM_W-1:0]};
+    assign target_age    = {{(AGE_W-DELAY_W){1'b0}}, ex_insn[DELAY_W-1:0]};
+    assign address_sum   = {1'b0, rd_val_b} +
+                           {{(DATA_W+1-MEM_OFF_W){1'b0}}, mem_off};
+    assign tx_bit        = msb_first ? tx[15] : tx[0];
+    assign pending       = |((rising | falling) & (event_mask | trig_mask));
+    assign pop_entry     = ret_stack[sp[STACK_IDX_W-1:0] - STACK_IDX_W'(1)];
+    assign brk_hit       = ex_valid && brk_en && ({ex_page, ex_pc} == {brk_page, brk_pc}) && !brk_skip;
+    assign brk_hit_out   = brk_hit;
+    assign stall_out     = ex_valid && stall;
+    assign conditions    = {
         !pending, pending, !parity, parity, late, stream_error, stream_done,
         stuff_due, mismatch, !sample_bit, sample_bit, !carry, carry, !zero, zero, 1'b1
     };
-    assign wait_ok     = {falling[wait_pin], rising[wait_pin],
-                          samples[wait_pin], !samples[wait_pin]};
-    assign busy        = stream_busy || armed;
-    assign pin_write   = op == asic_pkg::OP_GPIO && fn != 5 && fn != 7;
-    assign side_en     = op == asic_pkg::OP_GPIO && insn[1];
-    assign side_val    = insn[0];
-    assign halt        = op == asic_pkg::OP_SYS && insn[11:8] == 0;
+    assign wait_ok       = {falling[wait_pin], rising[wait_pin],
+                            samples[wait_pin], !samples[wait_pin]};
+    assign busy          = stream_busy || armed;
+    assign pin_write     = op == asic_pkg::OP_GPIO && fn != 5 && fn != 7;
+    assign side_en       = op == asic_pkg::OP_GPIO && ex_insn[1];
+    assign side_val      = ex_insn[0];
+    assign halt          = ex_valid && op == asic_pkg::OP_SYS && ex_insn[11:8] == 0;
 
     // -------------------------------------------------------------------------
     // Shared 2-read-port register file and one-hot GPIO pin decode.
@@ -233,9 +253,9 @@ module sequencer #(
     assign ram_addr = address_sum[DMEM_ADDR_W-1:0];
     assign bus_data = rd_val_a;
     assign operand_bit = rd_val_a[0];
-    assign cell_request = running && !pause_req && op == asic_pkg::OP_BIT && fn == 1 && armed;
-    assign ram_write = retire && op == asic_pkg::OP_MEM && insn[11];
-    assign csr_write = retire && op == asic_pkg::OP_CSR && insn[11];
+    assign cell_request = running && ex_valid && !pause_req && op == asic_pkg::OP_BIT && fn == 1 && armed;
+    assign ram_write = retire && op == asic_pkg::OP_MEM && ex_insn[11];
+    assign csr_write = retire && op == asic_pkg::OP_CSR && ex_insn[11];
     assign launch = retire && op == asic_pkg::OP_START;
     assign arm = retire && op == asic_pkg::OP_BIT && fn == 0;
     assign disarm = retire && op == asic_pkg::OP_BIT && fn == 2;
@@ -269,12 +289,12 @@ module sequencer #(
                 asic_pkg::OP_LDI: begin
                     wr_en   = 1'b1;
                     wr_idx  = imm_reg;
-                    wr_data = {{(DATA_W-IMM_W){1'b0}}, insn[IMM_W-1:0]};
+                    wr_data = {{(DATA_W-IMM_W){1'b0}}, ex_insn[IMM_W-1:0]};
                 end
                 asic_pkg::OP_LHI: begin
                     wr_en   = 1'b1;
                     wr_idx  = imm_reg;
-                    wr_data = {insn[IMM_W-1:0], rd_val_a[IMM_W-1:0]};
+                    wr_data = {ex_insn[IMM_W-1:0], rd_val_a[IMM_W-1:0]};
                 end
                 asic_pkg::OP_ADDI: begin
                     wr_en   = 1'b1;
@@ -303,12 +323,12 @@ module sequencer #(
                     7: begin wr_en = 1'b1; wr_data = {15'b0, parity}; end
                     default: ;
                 endcase
-                asic_pkg::OP_CSR: if (!insn[11]) begin
+                asic_pkg::OP_CSR: if (!ex_insn[11]) begin
                     wr_en   = 1'b1;
                     wr_idx  = mem_reg;
                     wr_data = csr_data;
                 end
-                asic_pkg::OP_MEM: if (!insn[11]) begin
+                asic_pkg::OP_MEM: if (!ex_insn[11]) begin
                     wr_en   = 1'b1;
                     wr_idx  = mem_reg;
                     wr_data = ram_data;
@@ -323,92 +343,100 @@ module sequencer #(
     end
 
     // -------------------------------------------------------------------------
-    // Stall, fault detection, next-PC, and edge-clear control
-    // Watchdog counts consecutive clocks spent on a blocking instruction.
+    // Stall, fault detection, branch target, next_imem_addr, and edge clears.
+    // All EX decode runs from registered ex_insn; flush bubbles (ex_valid=0)
+    // emit no side effects while still catching bit_engine underruns.
     // -------------------------------------------------------------------------
     always_comb begin
         stall = 0;
         fault = asic_pkg::FAULT_NONE;
-        case (op)
-            asic_pkg::OP_SYS: begin
-                if (insn[11:8] == 5) begin
-                    if (sp == STACK_PTR_W'(STACK_DEPTH)) fault = asic_pkg::FAULT_STACK; // CALL stack overflow
-                end else if (insn[11:8] == 6) begin
-                    if (|insn[ADDR_W-1:0]) fault = asic_pkg::FAULT_ILLEGAL; // RET takes no operand
-                    else if (sp == '0) fault = asic_pkg::FAULT_STACK; // RET stack underflow
-                end else if (insn[11:8] > 4) fault = asic_pkg::FAULT_ILLEGAL;
-            end
-            asic_pkg::OP_GPIO: if ((pin_write && |(owned & pin_sel)) ||
-                         (side_en && |(owned & side_sel))) fault = asic_pkg::FAULT_CONFLICT;
-            asic_pkg::OP_WAIT: stall = !wait_ok[insn[11:10]];
-            asic_pkg::OP_DELAY: begin
-                if (insn[11:0] == 0) fault = asic_pkg::FAULT_ILLEGAL;
-                stall = (delay_left == 0) ? insn[11:0] > 1 : delay_left > 1;
-            end
-            asic_pkg::OP_AT: stall = age < target_age;
-            asic_pkg::OP_CSR: if (insn[11] && busy) fault = asic_pkg::FAULT_CONFLICT;
-            asic_pkg::OP_MEM: begin
-                stall = !insn[11] && !load_pending;
-                if (stream_busy || |address_sum[DATA_W:DMEM_ADDR_W]) fault = asic_pkg::FAULT_MEM;
-            end
-            asic_pkg::OP_START: if (busy || |insn[8:0]) fault = asic_pkg::FAULT_CONFLICT;
-            asic_pkg::OP_BIT: case (fn)
-                0: if (busy) fault = asic_pkg::FAULT_CONFLICT;
-                1: begin
-                    if (!armed) fault = asic_pkg::FAULT_CELL;
-                    stall = !sample_ready;
+        if (ex_valid) begin
+            case (op)
+                asic_pkg::OP_SYS: begin
+                    if (ex_insn[11:8] == 5) begin
+                        if (sp == STACK_PTR_W'(STACK_DEPTH)) fault = asic_pkg::FAULT_STACK; // CALL stack overflow
+                    end else if (ex_insn[11:8] == 6) begin
+                        if (|ex_insn[ADDR_W-1:0]) fault = asic_pkg::FAULT_ILLEGAL; // RET takes no operand
+                        else if (sp == '0) fault = asic_pkg::FAULT_STACK; // RET stack underflow
+                    end else if (ex_insn[11:8] > 4) fault = asic_pkg::FAULT_ILLEGAL;
                 end
-                3: stall = !stream_done;
+                asic_pkg::OP_GPIO: if ((pin_write && |(owned & pin_sel)) ||
+                             (side_en && |(owned & side_sel))) fault = asic_pkg::FAULT_CONFLICT;
+                asic_pkg::OP_WAIT: stall = !wait_ok[ex_insn[11:10]];
+                asic_pkg::OP_DELAY: begin
+                    if (ex_insn[11:0] == 0) fault = asic_pkg::FAULT_ILLEGAL;
+                    stall = (delay_left == 0) ? ex_insn[11:0] > 1 : delay_left > 1;
+                end
+                asic_pkg::OP_AT: stall = age < target_age;
+                asic_pkg::OP_CSR: if (ex_insn[11] && busy) fault = asic_pkg::FAULT_CONFLICT;
+                asic_pkg::OP_MEM: begin
+                    stall = !ex_insn[11] && !load_pending;
+                    if (stream_busy || |address_sum[DATA_W:DMEM_ADDR_W]) fault = asic_pkg::FAULT_MEM;
+                end
+                asic_pkg::OP_START: if (busy || |ex_insn[8:0]) fault = asic_pkg::FAULT_CONFLICT;
+                asic_pkg::OP_BIT: case (fn)
+                    0: if (busy) fault = asic_pkg::FAULT_CONFLICT;
+                    1: begin
+                        if (!armed) fault = asic_pkg::FAULT_CELL;
+                        stall = !sample_ready;
+                    end
+                    3: stall = !stream_done;
+                    default: ;
+                endcase
                 default: ;
             endcase
-            default: ;
-        endcase
+        end
         // DISARM on the boundary is the legal way to finish a full last
         // bit. Missing a CELL on any other active boundary is an underrun.
-        if (engine_fault && !(op == asic_pkg::OP_BIT && fn == 2)) fault = asic_pkg::FAULT_CELL;
-        if (stall && watchdog != 0 && elapsed >= watchdog - 1'b1) fault = asic_pkg::FAULT_WATCHDOG;
-        retire = running && !stall && fault == asic_pkg::FAULT_NONE && !stop && !cpu_clear && !pause_req && !brk_hit;
-        next_pc = pc;
-        next_imem_addr = {code_page, pc};
+        if (engine_fault && !(ex_valid && op == asic_pkg::OP_BIT && fn == 2)) fault = asic_pkg::FAULT_CELL;
+        if (ex_valid && stall && watchdog != 0 && elapsed >= watchdog - 1'b1) fault = asic_pkg::FAULT_WATCHDOG;
+        retire = running && ex_valid && !stall && fault == asic_pkg::FAULT_NONE &&
+                 !stop && !cpu_clear && !pause_req && !brk_hit;
+
+        branch_taken  = 1'b0;
+        branch_target = {code_page, fetch_pc + 1'b1};
+        if (retire) begin
+            if (op == asic_pkg::OP_SYS && ex_insn[11:8] == 5) begin // CALL (cross-page via next_page)
+                branch_taken  = 1'b1;
+                branch_target = {next_page, ex_insn[7:0]};
+            end else if (op == asic_pkg::OP_SYS && ex_insn[11:8] == 6) begin // RET (restores page + pc)
+                branch_taken  = 1'b1;
+                branch_target = pop_entry;
+            end else if (op == asic_pkg::OP_BR && conditions[ex_insn[11:8]]) begin // BR (cross-page via next_page)
+                branch_taken  = 1'b1;
+                branch_target = {next_page, ex_insn[7:0]};
+            end else if (op == asic_pkg::OP_DJNZ && rd_val_a != 1) begin // DJNZ (same page)
+                branch_taken  = 1'b1;
+                branch_target = {code_page, ex_insn[7:0]};
+            end
+        end
+
         if (go) begin
-            next_pc = entry_pc;
             next_imem_addr = {set_code_page ? cfg_code_page : code_page, entry_pc};
         end else if (resume_req) begin
             next_imem_addr = {code_page, pc};
-        end else if (retire) begin
-            next_pc = pc + 1'b1;
-            next_imem_addr = {code_page, pc + 1'b1};
-            if (op == asic_pkg::OP_SYS && insn[11:8] == 5) begin // CALL (cross-page via next_page)
-                next_pc = insn[7:0];
-                next_imem_addr = {next_page, insn[7:0]};
-            end
-            if (op == asic_pkg::OP_SYS && insn[11:8] == 6) begin // RET (restores page + pc)
-                next_pc = pop_entry[ADDR_W-1:0];
-                next_imem_addr = pop_entry;
-            end
-            if (op == asic_pkg::OP_BR && conditions[insn[11:8]]) begin // BR (cross-page via next_page)
-                next_pc = insn[7:0];
-                next_imem_addr = {next_page, insn[7:0]};
-            end
-            if (op == asic_pkg::OP_DJNZ && rd_val_a != 1) begin // DJNZ (same page)
-                next_pc = insn[7:0];
-                next_imem_addr = {code_page, insn[7:0]};
-            end
+        end else if (ex_valid && stall) begin
+            next_imem_addr = {code_page, fetch_pc};
+        end else if (branch_taken) begin
+            next_imem_addr = branch_target;
+        end else begin
+            next_imem_addr = {code_page, fetch_pc + 1'b1};
         end
+
         clear_rise = 0;
         clear_fall = 0;
-        if (retire && op == asic_pkg::OP_SYS && insn[11:8] == 3) begin
-            clear_rise = insn[7:0];
-            clear_fall = insn[7:0];
+        if (retire && op == asic_pkg::OP_SYS && ex_insn[11:8] == 3) begin
+            clear_rise = ex_insn[7:0];
+            clear_fall = ex_insn[7:0];
         end
         if (retire && op == asic_pkg::OP_WAIT) begin
-            if (insn[11:10] == 2) clear_rise[wait_pin] = 1;
-            if (insn[11:10] == 3) clear_fall[wait_pin] = 1;
+            if (ex_insn[11:10] == 2) clear_rise[wait_pin] = 1;
+            if (ex_insn[11:10] == 3) clear_fall[wait_pin] = 1;
         end
     end
 
     // -------------------------------------------------------------------------
-    // Sequential state update and register/stack writeback
+    // Sequential state update (IF pipeline regs + EX state/writeback)
     // Priority: async reset > go/cpu_clear > resume > pause > running > idle
     // -------------------------------------------------------------------------
     always_ff @(posedge clk or negedge reset_n) begin
@@ -416,7 +444,11 @@ module sequencer #(
             paused <= 0;
             stepping <= 0;
             running <= 0;
-            pc <= 0;
+            fetch_pc <= '0;
+            ex_pc <= '0;
+            ex_page <= '0;
+            ex_valid <= 1'b0;
+            ex_insn <= NOP_INSN;
             cause <= 0;
             fault_pc <= 0;
             gpio_oe <= 0;
@@ -442,7 +474,11 @@ module sequencer #(
             running <= go;
             paused <= 0;
             stepping <= step_req;
-            pc <= entry_pc;
+            fetch_pc <= entry_pc;
+            ex_pc <= entry_pc;
+            ex_page <= set_code_page ? cfg_code_page : code_page;
+            ex_valid <= 1'b0;
+            ex_insn <= NOP_INSN;
             code_page <= set_code_page ? cfg_code_page : code_page;
             next_page <= set_code_page ? cfg_code_page : code_page;
             brk_skip <= 1'b0;
@@ -465,76 +501,101 @@ module sequencer #(
             for (int i = 0; i < STACK_DEPTH; i++) ret_stack[i] <= '0;
             for (int i = 0; i < NUM_REGS; i++) regs[i] <= '0;
         end else if (resume_req) begin
-            // The instruction RAM reloads the suspended {code_page, pc} on this edge.
+            // Reload suspended {code_page, pc} into IMEM and fill EX on next cycle.
             // brk_skip lets RUN/STEP advance off a breakpoint without re-pausing.
             running <= 1;
             paused <= 0;
             stepping <= step_req;
+            ex_valid <= 1'b0;
             brk_skip <= 1'b1;
         end else if (running && pause_req) begin
             running <= 0;
             paused <= 1;
             stepping <= 0;
+            fetch_pc <= pc;
+            ex_valid <= 1'b0;
             // Debug reads may steal the RAM port. Replay an unfinished LD.
             load_pending <= 0;
         end else if (running) begin
-            pc <= next_pc;
             if (fault_clear) cause <= 0;
             if (age != '1) age <= age + 1'b1;
-            elapsed <= stall ? elapsed + 1'b1 : 0;
-            load_pending <= stall && op == asic_pkg::OP_MEM;
+            elapsed <= (ex_valid && stall) ? elapsed + 1'b1 : 0;
+            load_pending <= ex_valid && stall && op == asic_pkg::OP_MEM;
             delay_left <= 0;
-            if (op == asic_pkg::OP_DELAY && stall)
-                delay_left <= (delay_left == 0 ? insn[11:0] : delay_left) - 1'b1;
+            if (ex_valid && op == asic_pkg::OP_DELAY && stall)
+                delay_left <= (delay_left == 0 ? ex_insn[11:0] : delay_left) - 1'b1;
             // Do not restore stale GPIO enables when a stream finishes.
             gpio_oe <= gpio_oe & ~owned;
             if (stop || fault != asic_pkg::FAULT_NONE) begin
-                pc <= pc;
+                fetch_pc <= pc;
+                ex_valid <= 1'b0;
                 running <= 0;
                 paused <= 0;
                 stepping <= 0;
                 gpio_oe <= 0;
                 cause <= fault;
                 fault_pc <= pc;
+            end else if (!ex_valid) begin
+                // Stage-1 fill / post-branch bubble: capture IMEM output into EX.
+                ex_insn  <= insn;
+                ex_pc    <= fetch_pc;
+                ex_page  <= code_page;
+                ex_valid <= 1'b1;
+                fetch_pc <= fetch_pc + 1'b1;
             end else if (brk_hit) begin
                 // Pause before executing the breakpointed instruction.
-                pc <= pc;
+                fetch_pc <= ex_pc;
+                ex_valid <= 1'b0;
                 running <= 0;
                 paused <= 1;
                 stepping <= 0;
                 load_pending <= 0;
             end else if (halt) begin
-                pc <= pc;
+                fetch_pc <= ex_pc;
+                ex_valid <= 1'b0;
                 running <= 0;
                 paused <= 0;
                 stepping <= 0;
                 gpio_oe <= 0;
                 cause <= asic_pkg::FAULT_NONE;
-                fault_pc <= pc;
+                fault_pc <= ex_pc;
             end else if (retire) begin
-                // Count completed instructions, never fetches or stall cycles.
+                // Count completed instructions, never bubbles or stall cycles.
                 brk_skip <= 1'b0;
                 if (stepping) begin
                     running <= 0;
                     paused <= 1;
                     stepping <= 0;
+                    ex_valid <= 1'b0;
+                    fetch_pc <= branch_taken ? branch_target[ADDR_W-1:0] : (ex_pc + 1'b1);
+                end else if (branch_taken) begin
+                    // Flush prefetched wrong-path instruction (1-cycle bubble).
+                    ex_valid <= 1'b0;
+                    fetch_pc <= branch_target[ADDR_W-1:0];
+                end else begin
+                    // Advance seamlessly with already-prefetched IMEM word.
+                    ex_insn  <= insn;
+                    ex_pc    <= fetch_pc;
+                    ex_page  <= code_page;
+                    ex_valid <= 1'b1;
+                    fetch_pc <= fetch_pc + 1'b1;
                 end
                 case (op)
                     asic_pkg::OP_SYS: begin
-                        if (insn[11:8] == 2) age <= 1;
-                        if (insn[11:8] == 4) message <= insn[7:0];
-                        if (insn[11:8] == 5) begin
-                            ret_stack[sp[STACK_IDX_W-1:0]] <= {code_page, pc + 1'b1};
+                        if (ex_insn[11:8] == 2) age <= 1;
+                        if (ex_insn[11:8] == 4) message <= ex_insn[7:0];
+                        if (ex_insn[11:8] == 5) begin
+                            ret_stack[sp[STACK_IDX_W-1:0]] <= {ex_page, ex_pc + 1'b1};
                             sp <= sp + 1'b1;
                             code_page <= next_page;
                         end
-                        if (insn[11:8] == 6) begin
+                        if (ex_insn[11:8] == 6) begin
                             sp <= sp - 1'b1;
                             code_page <= pop_entry[ADDR_W +: PAGE_W];
                             next_page <= pop_entry[ADDR_W +: PAGE_W];
                         end
                     end
-                    asic_pkg::OP_BR: if (conditions[insn[11:8]]) code_page <= next_page;
+                    asic_pkg::OP_BR: if (conditions[ex_insn[11:8]]) code_page <= next_page;
                     asic_pkg::OP_ALU, asic_pkg::OP_ADDI: begin
                         zero <= alu[DATA_W-1:0] == '0;
                         if (op == asic_pkg::OP_ADDI || fn == 1) carry <= alu[DATA_W];
@@ -588,7 +649,7 @@ module sequencer #(
                         end
                         default: ; // CRCBIT handled by bit engine; GPR writes below.
                     endcase
-                    asic_pkg::OP_CSR: if (insn[11] && set_next_page) next_page <= cfg_next_page;
+                    asic_pkg::OP_CSR: if (ex_insn[11] && set_next_page) next_page <= cfg_next_page;
                     default: ;
                 endcase
                 if (wr_en) regs[wr_idx] <= wr_data;
