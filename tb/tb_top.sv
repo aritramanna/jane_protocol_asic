@@ -76,6 +76,26 @@ module tb_top;
         uvm_config_db#(virtual bus_if)::set(null, "*", "bus", bus);
         run_test("protocol_test");
     end
+`ifdef WAVE_TRACE
+    // Single-bit external pad and host-interface probes for waveform viewing.
+    logic p0, p1, p2, p3, p4, p5, p6, p7;
+    logic oe0, oe1, oe2, oe3, oe7;
+    logic spi_sclk, spi_mosi, spi_cs_n, spi_miso;
+    logic swclk, swd_mode, swdio, irq, run_out, pause_out;
+    assign {p7, p6, p5, p4, p3, p2, p1, p0}     = bus.pads;
+    assign {oe7, oe3, oe2, oe1, oe0}            = {bus.oe[7], bus.oe[3:0]};
+    assign {swd_mode, swclk, spi_cs_n, spi_mosi, spi_sclk} = bus.host[4:0];
+    assign {pause_out, run_out, irq, spi_miso}  = bus.reply[3:0];
+    assign swdio                                = bus.pads[7];
+
+    initial begin
+        string wave_path;
+        if ($value$plusargs("WAVE=%s", wave_path)) begin
+            $dumpfile(wave_path);
+            $dumpvars(0, tb_top);
+        end
+    end
+`endif
     initial #500ms $fatal(1, "Simulation timeout");
 
     `include "protocol_cov.sv"

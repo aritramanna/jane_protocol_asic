@@ -20,10 +20,14 @@ class vector_sequence extends uvm_sequence #(bus_item);
     // Stream every vector row from disk as a bus_item transaction
     task body();
         int fd;
-        string line, path;
+        string line, path, only_case;
+        bit filtering, active, seen_case;
         bus_item item;
         // Read vector file path from +VECTORS=<file>; default to build/vectors.txt
         if (!$value$plusargs("VECTORS=%s", path)) path = "build/vectors.txt";
+        filtering = ($value$plusargs("CASE=%s", only_case) != 0);
+        active = !filtering;
+        seen_case = 0;
         fd = $fopen(path, "r");
         if (!fd) `uvm_fatal("INPUT", path)
         // Format: <op> <label> <arg_hex> <drive_hex> <expected_hex> <mask_hex>
@@ -32,9 +36,19 @@ class vector_sequence extends uvm_sequence #(bus_item);
             if ($sscanf(line, "%s %s %h %h %h %h", item.op, item.label,
                     item.arg, item.drive, item.expected, item.mask) != 6)
                 `uvm_fatal("INPUT", line)
+            if (filtering) begin
+                if (item.op == "case") begin
+                    if (active) break;
+                    active = (item.label == only_case);
+                    if (active) seen_case = 1;
+                end
+                if (!active) continue;
+            end
             start_item(item);
             finish_item(item);
         end
         $fclose(fd);
+        if (filtering && !seen_case)
+            `uvm_fatal("INPUT", {"Case not found in vectors: ", only_case})
     endtask
 endclass
