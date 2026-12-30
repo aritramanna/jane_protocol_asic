@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 jobs:
   gds:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 360
     steps:
       - name: checkout repo
@@ -17,7 +17,7 @@ jobs:
           pdk: ihp-sg13cmos5l
   precheck:
     needs: gds
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Run Tiny Tapeout Precheck
         uses: TinyTapeout/tt-gds-action/precheck@ttihp27a
