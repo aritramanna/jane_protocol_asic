@@ -2,7 +2,7 @@
 
 **Top-Level Design:** `tt_um_jane_protocol_asic` (`protocol_asic`)  
 **Target Process / Platform:** IHP 130 nm CMOS5L (`ihp-sg13cmos5l`) · Tiny Tapeout `8×4` macro (`1724.16 × 710.64 µm`)  
-**Last Completed CI Signoff Run:** [`51958369197`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51958369197) (`124cf2a`, `25 MHz` baseline) · **Current RTL Revision:** 2-stage `IF|EX` pipeline, `40 MHz` (`25 ns`) target, `2 × 1024×16` + `1 × 512×32` SRAM macros (`6 KB`)
+**Latest Tapeout-Clean Signoff Run:** GitHub Actions [`52878642150`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/52878642150) (**PASS** · `1h 37m 07s`) & Local LibreLane `3.1.0` `local_50mhz_v4` (`345629a`, **`50 MHz` / `20 ns`**, **exit code `0`**, **`57.05 MHz` slow / `91.20 MHz` typ / `138.89 MHz` fast**, `0` DRC/KLayout/LVS/XOR/Antenna, `313/313` GLS PASS) · **SRAM:** `2 × 1024×16` + `1 × 512×32` (`6 KB`) · **Pipeline:** 2-stage `IF | EX`
 
 ---
 
@@ -54,7 +54,7 @@ Designing a general-purpose **programmable protocol generator** on a small 130 n
 `tt_um_jane_protocol_asic` solves this with a **two-tier heterogeneous architecture**:
 
 1. **Tier 1 — Deterministic 16-Bit Control Sequencer (`sequencer.sv`):**  
-   A single-issue, non-pipelined, zero-branch-penalty core optimized for protocol state machines. It executes most instructions in **1 clock cycle** (`25 MHz` → `40 ns` resolution), includes hardware `DELAY` / `AT` / `WAIT` stalls, single-cycle simultaneous **side-set** GPIO updates, a `16`-deep cross-page `CALL`/`RET` stack, and direct access to packet RAM and CSRs. Low-to-medium rate protocols (UART, SPI, I²C, JTAG, PS/2, SWD host) run cleanly directly in Tier 1.
+   A single-issue, 2-stage (`IF | EX`) pipelined core optimized for protocol state machines. It executes most instructions at **1 instruction/cycle throughput** (`50 MHz` → `20 ns` resolution), includes hardware `DELAY` / `AT` / `WAIT` stalls, single-cycle simultaneous **side-set** GPIO updates, a `16`-deep cross-page `CALL`/`RET` stack, and direct access to packet RAM and CSRs. Low-to-medium rate protocols (UART, SPI, I²C, JTAG, PS/2, SWD host) run cleanly directly in Tier 1.
 
 2. **Tier 2 — Programmable Hardware Serial Datapath (`bit_engine.sv`, `stream_tx.sv`, `stream_rx.sv`):**  
    A suite of runtime-configurable datapath engines governed by two `32×16`-bit flip-flop **Profile Banks** (`CSR 32–95`).
@@ -159,10 +159,19 @@ flowchart TB
         T_ADDR --> T_MEM
         T_DATA --> T_MEM
     end
+    classDef blue fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:1.5px
+    classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
+    classDef yellow fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
+    classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:1.5px
+    classDef rose fill:#ffe4e6,stroke:#e11d48,color:#881337,stroke-width:1.5px
+    classDef amber fill:#ffedd5,stroke:#ea580c,color:#7c2d12,stroke-width:1.5px
+    class I_MEM,D_MEM,T_MEM yellow
+    class I_WE,I_ADDR,D_WE,D_ADDR,D_DATA blue
+    class T_WE,T_ADDR,T_DATA rose
 ```
 
 Notice how each SRAM achieves deterministic zero-contention behavior:
-1. **IMEM Lookahead Fetch (`next_imem_addr`):** On every clock where `fetch = running || go || resume_req` is high, `sequencer` drives `next_imem_addr` combinationally (`{code_page, pc + 1}`, branch target, `CALL` target, `RET` popped address, or current `pc` during a `stall` / `go` / `resume_req`). Because IMEM registers `A_DOUT` on `posedge clk`, the instruction for `next_pc` is already on `insn` at the start of the very next cycle — **zero pipeline bubbles**.
+1. **2-Stage `IF | EX` Pipeline (`ex_insn` + `next_imem_addr`):** `IMEM.A_DOUT` feeds a dedicated pipeline register (`ex_insn`) rather than driving decode/ALU/CSR/stream launch combinationally. Straight-line instructions retire at **1 instruction/cycle throughput**; entering `RUN` (`go`/`resume_req`) takes **1 fill cycle**, and **taken** `BR`, `CALL`, `RET`, and `DJNZ` branches take **2 cycles** (1-cycle fetch flush bubble). Not-taken branches remain **1 cycle**.
 2. **DMEM Priority Ownership:** When `stream_tx` or `stream_rx` is active (`tx_busy || rx_busy`), it owns the single DMEM port exclusively. If the CPU attempts `LD` or `ST` while a stream is running, `sequencer` traps cleanly with `FAULT_MEM`. A CPU `LD` instruction stalls for **exactly 1 clock cycle** using `load_pending` (`ram_addr` drives DMEM on cycle 1; `ram_data` is captured into `regs[mem_reg]` on cycle 2).
 3. **Trace Buffer Isolation:** `trace_memory` shares no ports with CPU or serial engines during execution; trace recording runs autonomously at full core rate with zero impact on instruction timing.
 
@@ -174,18 +183,18 @@ sequenceDiagram
     participant IMEM as IMEM (1-clk sync SRAM)
     participant DMEM as DMEM (1-clk sync SRAM)
 
-    Note over CPU,DMEM: Cycle T0 (Normal 1-cycle insn e.g. LDI)
-    CPU->>IMEM: Combinational next_imem_addr = {code_page, pc + 1}
-    Note over IMEM: posedge T1 - insn(T0) retired, IMEM outputs insn(pc+1) simultaneously
+    Note over CPU,DMEM: Cycle T0 (Normal 1-cycle insn e.g. LDI in EX)
+    CPU->>IMEM: IF fetches {code_page, fetch_pc + 1} into ex_insn
+    Note over IMEM: posedge T1 - ex_insn(T0) retired, next insn latched into ex_insn (1 insn/clk throughput)
 
-    Note over CPU,DMEM: Cycle T1 (LD Rd, Rbase, off encountered)
-    CPU->>CPU: stall = !load_pending (= 1), next_imem_addr holds {code_page, pc_LD}
+    Note over CPU,DMEM: Cycle T1 (LD Rd, Rbase, off in EX)
+    CPU->>CPU: stall = !load_pending (= 1), IF holds fetch_pc
     CPU->>DMEM: Drive ram_addr = regs[base] + off (WE = 0)
-    Note over DMEM: posedge T2 - DMEM registers ram_data, load_pending <= 1, pc stays on pc_LD
+    Note over DMEM: posedge T2 - DMEM registers ram_data, load_pending = 1, ex_insn holds LD
 
     Note over CPU,DMEM: Cycle T2 (LD second half completes)
-    CPU->>CPU: load_pending == 1 -> stall = 0, retire = 1! regs[Rd] <= ram_data
-    CPU->>IMEM: next_imem_addr = {code_page, pc_LD + 1}
+    CPU->>CPU: LD completes, clear stall, retire instruction, write ram_data to regs[Rd]
+    CPU->>IMEM: IF resumes {code_page, fetch_pc + 1} (taken BR/CALL/RET/DJNZ flush ex_valid, 2 clk)
 ```
 
 ---
@@ -278,6 +287,11 @@ stateDiagram-v2
     SWD_LINE_RESET --> SWD_IDLE : SWDIO == 0
 
     note right of SWD_LINE_RESET : 50+ high bits from any state clears sticky, posted, and TAR
+    classDef blue fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    class SWD_IDLE purple
+    class SWD_HEADER,SWD_TURN,SWD_ACK blue
 ```
 
 #### Key Micro-Architectural Implementation Details
@@ -317,6 +331,10 @@ stateDiagram-v2
 #### Purpose
 Executes protocol control flow, ALU math, bit/register manipulation, cycle-accurate delays, pin waits, and commands the autonomous serial engines with strictly deterministic single-cycle retirement when unstalled.
 
+#### 2-Stage `IF | EX` Pipeline Microarchitecture (`sequencer.sv`)
+
+![16-Bit 2-Stage Pipelined Sequencer Microarchitecture (`sequencer.sv`)](docs/images/diagram_sequencer_pipeline.png)
+
 #### Control & Execution Flow (`sequencer.sv`)
 
 ```mermaid
@@ -341,6 +359,18 @@ flowchart TD
     HALT_CHK -- No --> RET_CHK{"stall ?"}
     RET_CHK -- Yes --> DO_STALL["Re-fetch SAME pc\nelapsed++ (watchdog), delay_left--\nload_pending = (op==OP_MEM)\n(Never writes GPRs or advances pc)"]
     RET_CHK -- No --> DO_RETIRE["retire = 1:\npc <= next_pc, elapsed = 0\nCommit GPR / Stack / Flags / GPIO / CSR / Launch\nIf stepping: pause on next state!"]
+    classDef blue fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:1.5px
+    classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
+    classDef yellow fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
+    classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:1.5px
+    classDef rose fill:#ffe4e6,stroke:#e11d48,color:#881337,stroke-width:1.5px
+    classDef amber fill:#ffedd5,stroke:#ea580c,color:#7c2d12,stroke-width:1.5px
+    class START,INIT_RUN blue
+    class RST,GO_CLR,RESUME,PAUSE,IS_RUN yellow
+    class RESET_ALL rose
+    class DO_RES,DO_RETIRE green
+    class DO_PAUSE,IDLE_MNT purple
+    class DO_STALL amber
 ```
 
 #### Key Micro-Architectural Implementation Details
@@ -357,7 +387,7 @@ flowchart TD
 3. **Interlock Guarantee (Stalled Instructions Never Retire Twice):**  
    `retire = running && !stall && fault == FAULT_NONE && !stop && !cpu_clear && !pause_req && !brk_hit`. All side effects (`wr_en`, `ram_write`, `csr_write`, `launch`, `arm`, `disarm`, `crc_init`, `crc_bit`, `clear_run`, `clear_rise/fall`, `ret_stack` push/pop, `age <= 1` on `MARK`) are strictly gated by `retire`. While stalled (`OP_WAIT`, `OP_DELAY`, `OP_AT`, `OP_MEM` LD, `OP_BIT` `CELL`/`JOIN`), `next_pc == pc` keeps re-fetching the exact same instruction word until the stall releases cleanly.
 4. **Hardware Return Stack (`ret_stack[0:15]`):**  
-   Stores `10`-bit `{code_page, pc + 1'b1}` entries (`PAGE_W + ADDR_W = 10` bits) indexed by 5-bit `sp[4:0]` (`0..16`). Both `CALL` and `RET` execute in **1 clock cycle** across any of the 4 code pages, and push/pop bounds are checked BEFORE `retire` to raise `FAULT_STACK` on depth-16 overflow or depth-0 underflow.
+   Stores `10`-bit `{code_page, ex_pc + 1'b1}` entries (`PAGE_W + ADDR_W = 10` bits) indexed by 5-bit `sp[4:0]` (`0..16`). Both `CALL` and `RET` operate across any of the 4 code pages and take **2 clock cycles** (1-cycle pipeline flush bubble in the 2-stage `IF | EX` pipeline); push/pop bounds are checked BEFORE `retire` to raise `FAULT_STACK` on depth-16 overflow or depth-0 underflow.
 5. **Dual-Action Side-Set GPIO (`OP_GPIO`):**  
    Every GPIO instruction encodes an auxiliary side-set field in `insn[1:0]` (`side_en = insn[1]`, `side_val = insn[0]`) targeting the pin stored in `CSR 7[3:1]` (`side_pin`). Hardware applies the side-set update **first**, then applies the primary GPIO pin update (`pin_sel`), ensuring the primary pin cleanly wins if both target the same pin. This enables zero-overhead synchronous protocols (e.g., shifting data on `P1` while simultaneously toggling clock `P0` in a single cycle).
 
@@ -423,6 +453,14 @@ stateDiagram-v2
     TX_TAIL_A --> TX_TAIL_B : tail_b > 0
     TX_TAIL_A --> TX_IDLE : tail_b == 0
     TX_TAIL_B --> TX_IDLE : done = 1
+    classDef blue fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    classDef amber fill:#ffedd5,stroke:#ea580c,color:#7c2d12
+    class TX_IDLE purple
+    class TX_PRIME blue
+    class TX_SEND green
+    class TX_TAIL_A,TX_TAIL_B amber
 ```
 
 #### Key Micro-Architectural Implementation Details
@@ -459,6 +497,14 @@ stateDiagram-v2
     RX_RECEIVE --> RX_IDLE : timeout (limit)
     RX_END_ZERO --> RX_END_J : 2 cells SE0 ok
     RX_END_J --> RX_IDLE : 1 cell J ok (done)
+    classDef blue fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    classDef amber fill:#ffedd5,stroke:#ea580c,color:#7c2d12
+    class RX_IDLE purple
+    class RX_ARM_RX blue
+    class RX_RECEIVE green
+    class RX_END_ZERO,RX_END_J amber
 ```
 
 #### Key Micro-Architectural Implementation Details
@@ -523,8 +569,8 @@ Every instruction is fixed 16 bits wide (`op = insn[15:12]`). All labels resolve
 | `5` (`OP_WAIT`) | `WAIT LO/HI/RISE/FALL, Ppin` | `0101 \| 00 \| mode[1:0] \| pin[2:0] \| 0000000` | Stalls until `samples[pin]` or `rising/falling[pin]` matches `mode` (`0=LO, 1=HI, 2=RISE, 3=FALL`). On retire, `RISE`/`FALL` auto-clears that edge bit. Subject to `watchdog`. |
 | `6` (`OP_DELAY`) | `DELAY ticks` | `0110 \| ticks[11:0]` | Stalls until exact total instruction duration equals `ticks` clocks (`1..4095`). `ticks == 0` → `FAULT_ILLEGAL`. |
 | `7` (`OP_AT`) | `AT target_age` | `0111 \| target_age[11:0]` | Stalls until `age >= target_age` (since `GO` or last `MARK`). Sets sticky `late=1` if `age > target_age` upon retire! |
-| `8` (`OP_BR`) | `BR cond, label` | `1000 \| cond[3:0] \| addr8[7:0]` | Branches to `{next_page, addr8}` (`1` cycle) if `cond` true: `0`=ALWAYS, `1`=Z, `2`=NZ, `3`=C, `4`=NC, `5`=SAMPLE, `6`=!SAMPLE, `7`=MISMATCH, `8`=STUFF, `9`=DONE, `10`=ERROR, `11`=LATE, `12`=PARITY, `13`=!PARITY, `14`=EVENT, `15`=!EVENT. |
-| `9` (`OP_DJNZ`) | `DJNZ Rd, label` | `1001 \| dst[3:0] \| addr8[7:0]` | Decrements `regs[dst]` by 1 and branches on current `code_page` to `addr8` if pre-decrement value `!= 1` (`1` cycle). |
+| `8` (`OP_BR`) | `BR cond, label` | `1000 \| cond[3:0] \| addr8[7:0]` | Branches to `{next_page, addr8}` (`1` cycle not-taken, `2` cycles taken in 2-stage pipeline) if `cond` true: `0`=ALWAYS, `1`=Z, `2`=NZ, `3`=C, `4`=NC, `5`=SAMPLE, `6`=!SAMPLE, `7`=MISMATCH, `8`=STUFF, `9`=DONE, `10`=ERROR, `11`=LATE, `12`=PARITY, `13`=!PARITY, `14`=EVENT, `15`=!EVENT. |
+| `9` (`OP_DJNZ`) | `DJNZ Rd, label` | `1001 \| dst[3:0] \| addr8[7:0]` | Decrements `regs[dst]` by 1 and branches on current `code_page` to `addr8` if pre-decrement value `!= 1` (`1` cycle not-taken, `2` cycles taken in 2-stage pipeline). |
 | `10` (`OP_SHIFT`) | `TXLOAD, RXREAD, RXCLR, PARCLR, SHL, SHR, CRCBIT, PARRD` | `1010 \| fn[2:0] \| dst[3:0] \| 00000` | `0`=TXLOAD (`tx=Rd`), `1`=RXREAD (`Rd=rx`), `2`=RXCLR (`rx=0`), `3`=PARCLR (`parity=0`), `4`=SHL (`Rd<<1`), `5`=SHR (`Rd>>1`), `6`=CRCBIT (`crc_step(Rd[0])`), `7`=PARRD (`Rd={15'b0,parity}`). |
 | `11` (`OP_CSR`) | `CSRR/CSRW Rd, csr` | `1011 \| wr \| reg[3:0] \| csr_addr[6:0]` | `wr=0`: `regs[reg] = CSR[csr_addr]`. `wr=1`: `CSR[csr_addr] = regs[reg]` (faults `FAULT_CONFLICT` if `stream_busy \|\| armed`). Note `CSRW` to `CSR_PAGE` (`24`) sets `data_page` while preserving `code_page`. |
 | `12` (`OP_MEM`) | `LD/ST Rd, Rbase, off3` | `1100 \| wr \| reg[3:0] \| base[3:0] \| off[2:0]` | Effective DMEM word address = `(regs[base] + off)[9:0]`. Bounds overflow or `stream_busy` → `FAULT_MEM`. `LD` stalls `1` clock (`load_pending`); `ST` retires in `1` cycle. |
@@ -595,7 +641,7 @@ Every instruction is fixed 16 bits wide (`op = insn[15:12]`). All labels resolve
 
 ## 6. Detailed Programming Examples & Live Waveforms
 
-The following examples come directly from the verified regression test suite in [firmware/slow_protocols.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/slow_protocols.py), [firmware/can.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/can.py), [firmware/streams.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/streams.py), and [firmware/debug.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/debug.py), assembled with [firmware/assembler.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/assembler.py). Every waveform image below is a direct Verilator + UVM simulation capture viewed in **Surfer** (`60 MHz` testbench clock = `16.67 ns` cycle; note how cycle-based timing scales cleanly to the `25 MHz` silicon clock).
+The following examples come directly from the verified regression test suite in [firmware/slow_protocols.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/slow_protocols.py), [firmware/can.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/can.py), [firmware/streams.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/streams.py), and [firmware/debug.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/debug.py), assembled with [firmware/assembler.py](file:///Users/aritramanna/Downloads/jane_protocol_asic/firmware/assembler.py). Every waveform image below is a direct Verilator + UVM simulation capture viewed in **Surfer** (`60 MHz` testbench clock = `16.67 ns` cycle; note how cycle-based timing scales cleanly to the `50 MHz` signed-off silicon clock, `57.05 MHz` slow / `91.20 MHz` typ).
 
 ---
 
@@ -612,8 +658,9 @@ Pure Tier-1 sequencer code implements arbitrary UART baud rates (`period = clk_h
         DELAY 520          ; Wait remaining 520 cycles (1 + 520 = 521 exact)
 loop:
         OUT P0             ; Drive tx[0] onto P0 & right-shift tx >>= 1 (cycle 1)
-        DELAY 519          ; Pad 519 cycles (+ 1 for OUT + 1 for DJNZ = 521 exact!)
-        DJNZ R2, loop      ; Decrement R2; loop back while R2 != 0 (before dec != 1)
+        DELAY 518          ; Pad 518 cycles (+ OUT 1 + taken DJNZ 2 = 521 exact!)
+        DJNZ R2, loop      ; Taken=2 cycles; fall-through=1 cycle + NOP pads to 521!
+        NOP                ; Balance final fall-through iteration in 2-stage IF|EX pipeline
         HIGH P0            ; Drive Stop Bit (1)
         DELAY 520          ; Hold Stop Bit 521 clocks
         HALT
@@ -621,7 +668,7 @@ loop:
 
 ![UART TX Waveform (`uart_tx_521_a6`)](docs/images/wave_uart_tx.png)
 
-* Look at **`tx [hex]`** halving cleanly (`00a6 -> 0053 -> 0029 -> 0014 -> 000a -> 0005 -> 0002 -> 0001 -> 0000`) once per `OUT P0`, while **`UART_TX (P0)`** emits Start(`0`), LSB-first `0xA6` (`0,1,1,0,0,1,0,1`), and Stop(`1`), and **`stall`** pulses high during `DELAY 519`/`520` while `pc` holds steady on `0x06`. (`make view CASE=uart_tx_521_a6`)
+* Look at **`tx [hex]`** halving cleanly (`00a6 -> 0053 -> 0029 -> 0014 -> 000a -> 0005 -> 0002 -> 0001 -> 0000`) once per `OUT P0`, while **`UART_TX (P0)`** emits Start(`0`), LSB-first `0xA6` (`0,1,1,0,0,1,0,1`), and Stop(`1`), and **`stall`** pulses high during `DELAY 518`/`520` while `pc` holds steady on `0x06`. (`make view CASE=uart_tx_521_a6`)
 
 #### UART RX (`0x96`, `521` clocks/bit, watchdog `CSR 4 = 3000`, RX pin `P1`)
 ```text
@@ -630,7 +677,7 @@ loop:
         DELAY 780          ; Wait 1.5 bit times (521 * 1.5 ≈ 781) to land mid-bit 0!
 again:
         IN P1              ; Shift P1 sample into rx[15], shifting right each bit
-        DELAY 519          ; + IN (1) + DJNZ (1) = 521 clocks per sample
+        DELAY 518          ; + IN (1) + taken DJNZ (2) = 521 clocks per sample
         DJNZ R2, again
         GET P1, R3         ; Sample Stop Bit directly; also sets Z=!P1
         BR Z, bad          ; Framing error if Stop Bit is low!
@@ -813,6 +860,16 @@ flowchart LR
         R1["START RX, 0"] --> R2["Trigger on Falling SOF\nDestuff 5-run opposite bits\nVerify CRC-15 Residue == 0\nPack packet words to DMEM"]
         R2 --> R3["JOIN\nHalt cleanly when packet finishes"]
     end
+    classDef blue fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:1.5px
+    classDef green fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
+    classDef yellow fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
+    classDef purple fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:1.5px
+    classDef rose fill:#ffe4e6,stroke:#e11d48,color:#881337,stroke-width:1.5px
+    classDef amber fill:#ffedd5,stroke:#ea580c,color:#7c2d12,stroke-width:1.5px
+    class T1,T2,T3,T5,R1,R2,R3 blue
+    class T4 yellow
+    class T6 amber
+    class LOST rose
 ```
 
 #### Profile Bank 0 Settings (CAN `period = 120`, sample at `80%` = `96`)
@@ -909,7 +966,7 @@ stop:
 
 ### 6.9 Example 9: 10BASE-T Manchester Ethernet TX & RX (`stream_tx` / `stream_rx`)
 
-10BASE-T Ethernet transmits a 7-byte `0x55` preamble + `0xD5` SFD + Ethernet II header + payload + 32-bit CRC FCS (`0xEDB88320`, `residue = 0xDEBB20E3`) using **Manchester encoding (`coding = 2`, `period = 6` core clocks/bit = `3` clocks/half-cell)** at `10 Mbps` on a `60 MHz` demo clock (`~4.17 Mbps` scaled at `25 MHz`, keeping exact `period = 6` timing!).
+10BASE-T Ethernet transmits a 7-byte `0x55` preamble + `0xD5` SFD + Ethernet II header + payload + 32-bit CRC FCS (`0xEDB88320`, `residue = 0xDEBB20E3`) using **Manchester encoding (`coding = 2`, `period = 6` core clocks/bit = `3` clocks/half-cell)** at `10 Mbps` on a `60 MHz` demo clock (`~8.33 Mbps` scaled at `50 MHz`, keeping exact `period = 6` timing!).
 
 #### Profile Setup (`firmware/streams.py:114-126`)
 - **TX (`ethereum_tx_60`):** `code=2`, `period=6`, `mask=1`, `skip=64` (start CRC-32 right after the 64-bit `0x55*7 + 0xD5` SFD), `crc = 96` (`width=32, reflected=1`), `poly=0xEDB88320`, `seed=0xFFFFFFFF`, `xor=0xFFFFFFFF`, `check=1`.
@@ -950,6 +1007,13 @@ Because `PC` is `8`-bit (`256` instructions per page) across `4` IMEM code pages
 ![SWD Target Single-Step Waveform (`debug_step_call_ret`)](docs/images/wave_debug_swd.png)
 
 * **Live Single-Step & Stack Check:** With `UI4 SWD = 1`, each `SWDIO (P7)` command packet hands the bus to `Target OE` for its `ACK` + posted `RDBUFF` phases (`520 µs..675 µs`), triggering a **1-cycle `running` needle** that retires `pc = 0x0b` (`CALL add_two` → pushes return address, **`stack sp: 0 -> 1`**, `pc <= 0x0f`), steps `pc = 0x0f -> 0x10`, and retires `RET` (`stack sp: 1 -> 0`, `pc <= 0x0c`), pausing cleanly after every instruction (`paused = 1`). (`make view CASE=debug_step_call_ret`)
+
+#### Hardware Trace Buffer (`512×32`) Timestamp Saturation & `CSR 28–31` Readback (`trace_ts_sat_mode`)
+Each trace entry packs **`{trace_ts[15:0], pc[7:0], samples[7:0]}`** into the dedicated `RM_IHPSG13_1P_512x32_c2_bm_bist` SRAM (`CSR 28[7]` `trace_ts_sat = 1` clamps at `0xFFFF` instead of wrapping).
+
+![Trace Buffer Timestamp Saturation and Readback Waveform (`trace_ts_sat_mode`)](docs/images/wave_trace_ts.png)
+
+* **Timestamp Clamp & Single-Cycle Halfword Readback:** With `CSR28[7] sat = 1`, **`trace_ts`** clamps at **`ffff`** (`1178.59 µs`) and **`trace_ts_ovf`** latches `1`; a **`trace_write`** pulse commits the record (`trace_ptr: 1 → 2`); after **`trace_en`** drops, setting **`CSR30 addr = 2`** fetches **`trace_data = ffff0c03`** (`TS=0xFFFF, PC=0x0C, samples=0x03`) and reads the low halfword **`0c03`** on **`host_read`**, then **`CSR30 addr = 3`** reads the saturated 16-bit timestamp **`ffff`**. (`make view CASE=trace_ts_sat_mode`)
 
 ---
 

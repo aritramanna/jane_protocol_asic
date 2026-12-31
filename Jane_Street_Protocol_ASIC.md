@@ -291,7 +291,7 @@ This section specifies the decoder in `rtl/sequencer.sv` and shared constants in
 
 Function numbers follow list order starting at zero. For GPIO, the four-bit register field is used only by PUT/GET; it is reserved zero for other functions. The five-bit argument field for SHIFT/BIT operations is reserved zero unless defined by that operation. `START` direction 0 is TX and 1 is RX. `CLR` uses the low eight bits as an edge-clear mask. A new edge wins over a simultaneous clear. `SIGNAL` latches its byte. `HALT` releases GPIO outputs and retains completed data.
 
-**Cost model.** One clock per instruction except LD, DELAY, AT, WAIT, CELL and JOIN. If DELAY begins at edge t, the next instruction starts at t+n. Age at edge t after MARK at edge m is min(t−m, 65535). A satisfied WAIT or AT retires on the qualifying edge and the next instruction starts one clock later. For example, a pin write at t=0, DELAY 5 at t=1 and a second write at t=6 produce six clocks of separation. No hidden delay slots.
+**Cost model (2-stage `IF | EX` pipeline).** One clock per instruction throughput except `LD`, `DELAY`, `AT`, `WAIT`, `CELL`, `JOIN`, **taken** branches (`BR`, `CALL`, `RET`, `DJNZ` = **2 clocks** due to 1-cycle fetch flush bubble), and entering `RUN` (1 fill cycle). If `DELAY` begins at edge t, the next instruction starts at t+n. Age at edge t after `MARK` at edge m is min(t−m, 65535). A satisfied `WAIT` or `AT` retires on the qualifying edge and the next instruction starts one clock later. For example, a pin write at t=0, `DELAY 5` at t=1 and a second write at t=6 produce six clocks of separation. No hidden delay slots.
 
 **Shifting.** TXLOAD copies r to TX. OUT consumes bit 0 then shifts right in LSB-first mode, or bit 15 then shifts left in MSB-first mode. IN shifts RX right and inserts at bit 15 for LSB-first, or left and inserts at bit 0 for MSB-first. RXREAD copies RX to r. Use the upper byte for eight LSB-first samples. Pad MSB-first TX values on the right. IN and OUT XOR each transferred bit into parity. PARRD returns parity in bit 0. SHL/SHR shift r one place with zero fill and set carry to the displaced bit.
 
@@ -374,8 +374,9 @@ P0 is TX, P1 is RX. Set LSB-first. Drive idle high before entry. R0 holds the by
         LOW    P0          ; start bit at 0
         DELAY  520
 data:   OUT    P0          ; first data bit at 521
-        DELAY  519
-        DJNZ   R2,data     ; 1 + 519 + 1 clocks per bit
+        DELAY  518
+        DJNZ   R2,data     ; 1 + 518 + 2 (taken) clocks per bit
+        NOP                ; balance fall-through DJNZ (1) + NOP (1) = 2
         HIGH   P0          ; stop at 4689
         DELAY  520         ; next start may occur at 5210
 ```
@@ -632,35 +633,34 @@ The implemented RTL in `rtl/` and `src/` extends the original `2 × 256×16` / 8
 - **Incremental Hardware Enhancements (Zero Extra SRAM):**
   - **Side-set GPIO (`OP_GPIO` `insn[1:0]` + `CSR 7[3:1]`):** Reuses reserved bits `insn[1]` (`SIDE_EN`) and `insn[0]` (`SIDE_VAL`) to drive an auxiliary pin (`side_pin` in `CSR 7[3:1]`) on the exact same clock edge as any GPIO/shift instruction, with ownership conflict detection (`FAULT_CONFLICT`), primary-pin priority on aliasing, and open-drain inheritance.
   - **512×32 Single-Cycle Timestamped Trace (`CSR 28–31`):** Dedicated `RM_IHPSG13_1P_512x32_c2_bm_bist` macro always captures `{trace_ts[15:0], pc[7:0], samples[7:0]}` in 1 clock with zero back-to-back drops. Includes a 2-bit prescaler in `CSR 28[6:5]` (`÷1 / ÷16 / ÷256 / ÷4096`, `>=` comparator for live lowering), selectable rollover vs `0xFFFF` clamp in `CSR 28[7]` (`trace_ts_sat`), and sticky overflow flag `trace_ts_ovf` in `CSR 29[14]` (suppressed on stop-on-full entry `511`, cleared via `CSR 28[4]`, `system_reset`, or `!reset_n`).
-  - **2-Stage `IF | EX` Pipeline & Fanout Split:** Registered `ex_insn` isolates `IMEM.A_DOUT` from decode/ALU/CSR/stream launch paths; `slot` is split into `tx_slot`/`rx_slot`/`bit_slot` with registered `owned_bit`/`owned_tx` masks; clock constraint tightened to `25 ns` (`40 MHz`).
+  - **2-Stage `IF | EX` Pipeline & Fanout Split:** Registered `ex_insn` isolates `IMEM.A_DOUT` from decode/ALU/CSR/stream launch paths; `running` is replicated 7-way and `tx_slot`/`rx_slot`/`bit_slot` are replicated 4-way with `(* keep = "true" *)`; `host_port.read_msb_q` registers `miso` MSB; post-GRT resizer margins (`6.5` / `8.0` ns) and antenna margins (`20%`, `8`/`6` iters) close **`50 MHz` (`20 ns`)** cleanly at **`57.05 MHz` slow**.
   - CDC/RDC hardening: 2-FF synchronizer on `ui_in[7:3]` before `CSR 13` readback (`ui_meta → ui_sync`) and immediate stream `freeze` on `brk_hit_out`.
   - Full top-down parameterization (`tb_top` → `protocol_asic` → child modules), `logic` + `assign` (zero `wire`), centralized `asic_pkg` enums/`PROF_*` offsets/pure helpers, and matching UVM `protocol_test_pkg`.
 
-### Final Signoff Snapshot (Run `51888566198` · Commit `a1582f7`)
+### Final Signoff Snapshot (`local_50mhz_v4` · Commit `345629a`)
 
-GitHub Actions workflow [`51888566198`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51888566198) completed cleanly: **`gds` PASS in 1h 15m 18s** · **`precheck` PASS in 8m 22s**. Full gate-level details are archived in [gls_simulation.md](gls_simulation.md).
+Local LibreLane `3.1.0` hardening run **`local_50mhz_v4`** (`20 ns` / `50 MHz`) completed cleanly with **exit code `0` in `25m 46s`**, and GitHub Actions CI run [`52878642150`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/52878642150) **PASSED in `1h 37m 07s`**. Full gate-level details are archived in [gls_simulation.md](gls_simulation.md), and the full `34.18 → 57.05 MHz` timing-closure journey is documented in [bug_document.md](bug_document.md).
 
 | Stage | Result |
 |---|---|
-| **RTL & Coverage** | `301/301` cases · `2,364,115` checks · `0` mismatches · **`262/262` (`100.00%`)** coverage bins |
-| **Formal LEC (`sequencer.sv`)** | Guarded SAT proof **`SUCCESS!`** (`41ff0ed` vs `a1582f7`, Yosys `0.72+113`, `-seq 4`, opcode-guarded `ram_addr`/`bus_data`/`operand_bit`, 28 other outputs unconditional) |
-| **Post-PnR GLS** | **`301/301` cases · `2,364,115` checks · `0` mismatches · `0` `UVM_ERROR` · `0` `UVM_FATAL`** (54 s runtime on `tt_um_jane_protocol_asic.v` + IHP `RM_IHPSG13_1P_1024x16_c2_bm_bist` macro model) |
-| **DRC / LVS / Precheck** | `0` Routing DRC · `0` KLayout DRC · `0` XOR · `0` Antenna (`0` nets, `0` pins) · `Circuits match uniquely.` · Precheck **PASS** |
-| **Utilization / Wirelength** | **`50.05%`** total (`37.17%` stdcell, `44.7%` pre-CTS / `20,885` instances / `521,360.0 µm²`) · **`1.937 m`** (`1,937,166 µm`) wirelength |
-| **GRT Congestion** | `Metal2`: `47.82%` · `Metal3`: **`58.09%`** · `Metal4`: `8.44%` · Total: **`40.29%` (`0 / 0 / 0` overflow)** |
-| **Detailed Routing (DRT)** | Converged `28,814 → 19,478 → 18,078 → 1,158 → 83 → 8 → 8 →` **`0`** (post-repair reroutes also converged to `0`) |
+| **RTL & Coverage** | `313/313` cases · `2,570,499` checks · `0` mismatches · **`264/264` (`100.00%`)** coverage bins |
+| **IHP SRAM Macro Sim** | `313/313` cases · `2,570,499` checks · `0` mismatches (`src/*.sv -DSYNTHESIS -DFUNCTIONAL` with `2×1024×16` + `1×512×32`) |
+| **Post-PnR GLS** | **`313/313` cases · `2,570,499` checks · `0` mismatches · `0` `UVM_ERROR` · `0` `UVM_FATAL`** (`1m 32s`, zero-delay functional GLS on `local_50mhz_v4/final/nl/tt_um_jane_protocol_asic.nl.v`) |
+| **DRC / LVS / XOR / Antenna** | **`0` DRT DRC · `0` KLayout DRC · `0` XOR · `0` Antenna (`0` nets, `0` pins) · `0` LVS · `0` disconnected pins** |
+| **Utilization / Wirelength** | **`50.30%`** total (`37.47%` stdcell, `81,903` instances) · **`1.652 m`** (`1,651,825 µm`) wirelength · **`11.76 mW`** typ |
+| **Detailed Routing (DRT)** | Converged `18,309 → 11,695 → 10,350 → 279 → 5 →` **`0`** (`5` iterations) |
 
-**Multi-Corner Static Timing Analysis (Signoff Period: `40 ns` / `25 MHz`):**
+**Multi-Corner Static Timing Analysis (Signoff Period: `20 ns` / `50 MHz`):**
 
 | Corner | Setup Slack | Implied Max Fmax | Hold Slack |
 |---|---:|---:|---:|
-| **Slow** (`1.08V`, `125°C`) | **`+2.98 ns`** (`2.9818 ns`) | **`~27.0 MHz`** | **`+0.596 ns`** (`0.5964 ns`) |
-| **Typical** (`1.20V`, `25°C`) | **`+14.01 ns`** (`14.0136 ns`) | **`~38.5 MHz`** | **`+0.280 ns`** (`0.2796 ns`) |
-| **Fast** (`1.32V`, `-40°C`) | **`+20.45 ns`** (`20.4468 ns`) | **`~51.1 MHz`** | **`+0.080 ns`** (`0.0805 ns`) |
+| **Slow** (`1.08V`, `125°C`) | **`+2.47 ns`** (`2.4726 ns`) | **`57.05 MHz`** | **`+0.600 ns`** (`0.5996 ns`) |
+| **Typical** (`1.20V`, `25°C`) | **`+8.81 ns`** (`8.8116 ns`) | **`91.20 MHz`** | **`+0.283 ns`** (`0.2825 ns`) |
+| **Fast** (`1.32V`, `-40°C`) | **`+11.22 ns`** (`11.2210 ns`) | **`138.89 MHz`** | **`+0.103 ns`** (`0.1033 ns`) |
 
 ### Physical Layout & Real DEF-Extracted Block Map
 
-Generated directly from the passing **`tt_um_jane_protocol_asic.gds`** (`17,242 × 7,106` px = `10 px/µm` of the `1724.16 × 710.64 µm` `8×4` tile):
+Latest KLayout GDS render from **`local_50mhz_v4`** (`1724.16 × 710.64 µm` `8×4` tile, `2 × 1024×16` + `1 × 512×32` SRAM macros):
 
 ![Real GDS layout render of tt_um_jane_protocol_asic](docs/images/gds_render.jpg)
 

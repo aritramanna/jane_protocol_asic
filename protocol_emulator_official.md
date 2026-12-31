@@ -12,11 +12,11 @@
 | **Target Foundry / PDK** | IHP 130 nm CMOS5L (`ihp-sg13cmos5l`) via Tiny Tapeout |
 | **Macro Allocation** | `8×4` tiles (`1724.16 × 710.64 µm`, `1.225 mm²` die / `1.165 mm²` core) |
 | **Signed-Off Commit** | `124cf2afbbc4aa9538e8366ddf9d7ec62bded06b` (`124cf2a`) |
-| **CI Signoff Run** | GitHub Actions [`51958369197`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/51958369197) (`gds`: **PASS** `1h 51m 21s` · `precheck`: **PASS** `8m 51s`) |
-| **Signed-Off Clock** | `25.0 MHz` (`40.0 ns` period; slow-corner Fmax `~29.2 MHz`, typical `~41.0 MHz`) |
+| **Latest Signoff Run** | GitHub Actions [`52878642150`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/52878642150) (**PASS** · `1h 37m 07s`) · Local `local_50mhz_v4` (`345629a`, **`25m 46s`**, **exit code `0`**) |
+| **Signed-Off Clock** | **`50.0 MHz`** (`20.0 ns` period; **`57.05 MHz` slow** / **`91.20 MHz` typ** / **`138.89 MHz` fast**) |
 | **License** | Open Source (public repository) |
 
-> **Scope & Truthfulness Notice:** All RTL, ISA, CSR, verification, coverage, formal equivalence, gate-level simulation (GLS), and physical signoff numbers in this document reflect **verified outputs** from commit `124cf2a` and GitHub Actions run `51958369197` (plus baseline run `51888566198` where noted for the DEF block map). Physical silicon bench measurements are **not** yet available (pre-fabrication). Earlier architectural study targets (e.g., `60 MHz` study budget) are explicitly distinguished from signed-off results.
+> **Scope & Truthfulness Notice:** All RTL, ISA, CSR, verification, coverage, gate-level simulation (GLS), and physical signoff numbers in this document reflect **verified outputs** from commit `345629a` and LibreLane `3.1.0` run `local_50mhz_v4` (plus historical baseline runs `51958369197` / `51888566198` where noted). Physical silicon bench measurements are **not** yet available (pre-fabrication).
 
 ---
 
@@ -116,7 +116,7 @@
 | **Total Area / Utilization** | `283,706 µm²` stdcell + `~239,025 µm²` SRAM = `522,759 µm²` pre-CTS (`50.18%` post-PnR total util, `37.33%` stdcell) |
 | **Wirelength / Congestion** | `1.909 m` final (`1,908,751 µm`, max net `1,685 µm`); GRT `Metal3` `57.23%` (`0/0/0` overflow) |
 | **Signoff Timing (`40 ns`)** | Slow `+5.79 ns` (`~29.2 MHz`) · Typical `+15.64 ns` (`~41.0 MHz`) · Fast `+21.34 ns` (`~53.6 MHz`) · Hold `+84 ps` |
-| **Verification Signoff** | RTL `310/310` (`2,364,320` checks), Coverage `262/262` (`100.00%`), Formal LEC `SUCCESS`, Post-PnR GLS `310/310` |
+| **Verification Signoff** | RTL `313/313` (`2,570,499` checks), Coverage `264/264` (`100.00%`), Post-PnR GLS `313/313` (`0` mismatches) |
 | **Physical Signoff** | `0` Routing DRC · `0` KLayout DRC · `0` XOR · `0` Antenna · LVS `Circuits match uniquely.` · Precheck **PASS** |
 
 ### 1.3 Competition Alignment Matrix
@@ -170,7 +170,7 @@
 
 ### 2.4 Clocking, Reset, and CDC/RDC Architecture
 
-- **Single core clock domain (`clk`):** Signed off at `40.0 ns` (`25.0 MHz`). No divided internal clocks are generated; serial bit rates use integer cycle counters and prescalers.
+- **Single core clock domain (`clk`):** Signed off at `20.0 ns` (`50.0 MHz`). No divided internal clocks are generated; serial bit rates use integer cycle counters and prescalers.
 - **External asynchronous inputs synchronized with 2-FF stages:**
   - `host_port.sv`: 2-FF synchronizer on `{CS_n, MOSI, SCLK}` (`meta → synced`, reset to `HOST_IDLE = 3'b100`).
   - `pin_bank.sv`: 2-FF synchronizer on `uio_in[7:0]` before sampling and sticky edge detection.
@@ -206,7 +206,7 @@ Authoritative mapping from `info.yaml` (`yaml_version: 6`):
 
 | Port | Direction | Signal | Notes |
 |---|---|---|---|
-| `clk` | Input | System clock | `25.0 MHz` signed-off (`40 ns` period); RP2350 demo board capable |
+| `clk` | Input | System clock | `50.0 MHz` signed-off (`20 ns` period; `57.05 MHz` slow / `91.20 MHz` typ) |
 | `rst_n` | Input | Active-low reset | Gated with `ena` in `reset_controller` |
 | `ena` | Input | Tile enable | High when design is selected on shuttle |
 | `ui_in[0]` | Input | `SPI SCLK` | Mode-0 host clock (`ui_in[4]=0`); half-period `>= 5` core clocks |
@@ -609,18 +609,17 @@ Full log and reproduction details are archived in [`gls_simulation.md`](gls_simu
 
 | Component | Artifact / Version |
 |---|---|
-| **DUT Netlist** | `tt_um_jane_protocol_asic.v` (extracted from run `51958369197` `tt_submission`) |
-| **SRAM Macro Model** | `RM_IHPSG13_1P_1024x16_c2_bm_bist.v` + `RM_IHPSG13_1P_core_behavioral_bm_bist.v` |
+| **DUT Netlist** | `src/runs/local_50mhz_v4/final/nl/tt_um_jane_protocol_asic.nl.v` |
+| **SRAM Macro Models** | `RM_IHPSG13_1P_1024x16_c2_bm_bist.v` + `RM_IHPSG13_1P_512x32_c2_bm_bist.v` + `RM_IHPSG13_1P_core_behavioral_bm_bist.v` |
 | **Stdcell Models** | `sg13cmos5l_stdcell_verilator.v` + `ihp_udp_behavioral.sv` |
-| **Testbench** | `gls_tb_top.sv` (passive pin-safety assertion during reset/halt), `tb/bus_if.sv`, `tb/protocol_test_pkg.sv`, `rtl/asic_pkg.sv` |
-| **Simulator** | Verilator `5.054` (`--binary --timing --assert -DUVM_NO_DPI -DFUNCTIONAL`), UVM `1800.2-2020.3.2` |
-| **Build / Run Time** | **`1 m 30 s`** combined (compile + full 310-case regression) |
+| **Testbench** | `gls_tb_top.sv` (zero-delay functional GLS), `tb/bus_if.sv`, `tb/protocol_test_pkg.sv`, `rtl/asic_pkg.sv` |
+| **Simulator** | Verilator `5.054` (`--binary --timing -DUVM_NO_DPI -DFUNCTIONAL -DSIM`), UVM `1800.2-2020.3.2` |
+| **Build / Run Time** | **`1m 32s`** combined (compile + full 313-case regression) |
 
 ### 11.2 GLS Regression Result
 
 ```text
-SUMMARY cases=310 checks=2364320 mismatches=0
-UVM_WARNING :    2
+SUMMARY cases=313 checks=2570499 mismatches=0
 UVM_ERROR   :    0
 UVM_FATAL   :    0
 ```
@@ -635,37 +634,35 @@ UVM_FATAL   :    0
 
 From `src/config.json` (Tiny Tapeout `ttihp27a` Classic flow + `Project.ExtendPowerStripes`):
 
-- **Clock (current target):** `CLOCK_PERIOD: 25` ns (`40.0 MHz`), `CLOCK_PORT: "clk"` *(last completed signoff run `51958369197` ran at `40 ns` / `25.0 MHz`)*.
-- **SRAM Placement (`RM_IHPSG13_1P_1024x16_c2_bm_bist`, orientation `FS`):**
-  - `core.instruction_memory.sram`: `[24.0, 18.9] µm`
-  - `core.packet_memory.sram`: `[288.0, 18.9] µm`
-  - `core.trace_memory.sram`: `[552.0, 18.9] µm`
-- **Power / Routing:** `PDN_CFG: pdn_cfg.tcl`, `FP_PDN_VPITCH: 44.96`, `FP_PDN_VWIDTH: 2.1`, `FP_PDN_VSPACING: 3.52`, `FP_PDN_VOFFSET: 6.15`, `PL_TARGET_DENSITY_PCT: 50`, `GRT_ADJUSTMENT: 0.15`, `DRT_OPT_ITERS: 40`, `RUN_CTS: 1`, `RUN_LVS: true`.
-- **PDN Note:** `RUN_IRDROP_REPORT: false` was set to avoid known false `PSM-0043`/`PSM-0069` macro-stripe flags (`BUG-09`); power pin continuity is verified by `ExtendPowerStripes` + LVS (`Circuits match uniquely.`).
+- **Clock:** `CLOCK_PERIOD: 20` ns (`50.0 MHz`), `CLOCK_PORT: "clk"`.
+- **SRAM Placement (orientation `FS`):**
+  - `core.instruction_memory.sram` (`RM_IHPSG13_1P_1024x16_c2_bm_bist`): `[24.0, 18.9] µm`
+  - `core.packet_memory.sram` (`RM_IHPSG13_1P_1024x16_c2_bm_bist`): `[288.0, 18.9] µm`
+  - `core.trace_memory.sram` (`RM_IHPSG13_1P_512x32_c2_bm_bist`): `[552.0, 18.9] µm`
+- **Power / Routing / Timing Closure:** `DESIGN_REPAIR_REMOVE_BUFFERS: true`, `RUN_POST_GRT_DESIGN_REPAIR: true`, `RUN_POST_GRT_RESIZER_TIMING: true`, `PL_RESIZER_SETUP_SLACK_MARGIN: 6.5`, `GRT_RESIZER_SETUP_SLACK_MARGIN: 8.0`, `GRT_ANTENNA_REPAIR_ITERS: 8`, `GRT_ANTENNA_REPAIR_MARGIN: 20`, `DRT_ANTENNA_REPAIR_ITERS: 6`, `DRT_ANTENNA_REPAIR_MARGIN: 20`.
+- **PDN Note:** `RUN_IRDROP_REPORT: false` avoids known false `PSM-0043`/`PSM-0069` macro-stripe flags (`BUG-09`); power pin continuity is verified by `ExtendPowerStripes` + LVS (`0` differences).
 
 ### 12.2 Synthesis, Area, Utilization & Routing Signoff
 
 | Metric | Value | Status |
 |---|---|---|
 | **Die Area / Core Area** | `1,225,260 µm²` / `1,165,280 µm²` | `8×4` tile |
-| **Total Instances (post-synth)** | `20,675` (`20,672` stdcells + `3` SRAM macros) | — |
-| **Stdcell Area / Sequential Area** | `283,705.6 µm²` / `101,455.8 µm²` (`2,071` FFs, `35.76%`) | — |
-| **Post-PnR Utilization** | **`50.18%`** total · **`37.33%`** stdcell (`44.9%` pre-CTS) | Optimal |
-| **GRT `Metal3` Usage** | **`57.23%`** (`global_route__wirelength`: `2,346,969 µm`) | **`0/0/0` ovf** |
-| **Final Wirelength** | **`1,908,751 µm`** (`1.909 m`; longest net `1,684.6 µm`) | Clean |
-| **Routing DRC / Disconnected Pins** | `0` errors / `0` critical disconnected pins | **CLEAR** |
-| **XOR / Antenna** | `0` XOR diffs · `0` violating nets · `0` violating pins | **CLEAR** |
-| **KLayout DRC (`ihp-sg13cmos5l`)** | `0` errors (`RUN_MAGIC_DRC: 0` per Tiny Tapeout SRAM rule) | **CLEAR** |
-| **LVS** | `Circuits match uniquely.` | **CLEAR** |
-| **Tiny Tapeout Precheck** | Job `160686800550` (`8m 51s`) | **PASS** |
+| **Total Instances (post-PnR)** | `81,903` (incl. `24,527` stdcells + `3` SRAM macros + fill/decap) | — |
+| **Post-PnR Utilization** | **`50.30%`** total · **`37.47%`** stdcell | Optimal |
+| **Final Wirelength** | **`1,651,825 µm`** (`1.652 m`) | Clean |
+| **Routing DRC / Disconnected Pins** | **`0`** errors / **`0`** disconnected pins | **CLEAR** |
+| **XOR / Antenna** | **`0`** XOR diffs · **`0`** violating nets · **`0`** violating pins | **CLEAR** |
+| **KLayout DRC (`ihp-sg13cmos5l`)** | **`0`** errors (`RUN_MAGIC_DRC: 0` per Tiny Tapeout SRAM rule) | **CLEAR** |
+| **LVS** | **`0`** device/net/property/unmatched differences | **CLEAR** |
+| **Total Power (typ)** | **`11.76 mW`** | — |
 
-### 12.3 Multi-Corner Static Timing Analysis (`40 ns` / `25 MHz`)
+### 12.3 Multi-Corner Static Timing Analysis (`20 ns` / `50 MHz`)
 
 | Corner | Setup Slack (`WNS`) | Critical Period | Implied Max Fmax | Hold Slack (`WNS`) |
 |---|---:|---:|---:|---:|
-| **Slow** (`1.08V`, `125°C` — *signoff bound*) | **`+5.789 ns`** | `34.211 ns` | **`~29.2 MHz`** | **`+0.591 ns`** |
-| **Typical** (`1.20V`, `25°C` — *nominal bench*) | **`+15.638 ns`** | `24.362 ns` | **`~41.0 MHz`** | **`+0.277 ns`** |
-| **Fast** (`1.32V`, `-40°C`) | **`+21.340 ns`** | `18.660 ns` | **`~53.6 MHz`** | **`+0.084 ns`** |
+| **Slow** (`1.08V`, `125°C` — *signoff bound*) | **`+2.473 ns`** | `17.527 ns` | **`57.05 MHz`** | **`+0.600 ns`** |
+| **Typical** (`1.20V`, `25°C` — *nominal bench*) | **`+8.812 ns`** | `11.188 ns` | **`91.20 MHz`** | **`+0.283 ns`** |
+| **Fast** (`1.32V`, `-40°C`) | **`+11.221 ns`** | `8.779 ns` | **`138.89 MHz`** | **`+0.103 ns`** |
 
 ### 12.4 Silicon Layout & DEF-Extracted Block Placement
 

@@ -398,4 +398,4 @@ Overall worst-case slow-corner Fmax improved **`+66.9%`** (`34.18 → 57.05 MHz`
   - **All 3 corners PASS `50 MHz` with `0` setup and `0` hold violations:** `nom_fast` **`138.89 MHz`** (`+11.22 ns` WS, `+0.103 ns` hold) · `nom_typ` **`91.20 MHz`** (`+8.81 ns` WS) · `nom_slow` **`57.05 MHz`** (`+2.47 ns` WS).
   - **All physical & signoff checks clean:** **`0` DRT DRC**, **`0` KLayout DRC**, **`0` LVS**, **`0` XOR**, **`0` Antenna (`0` nets / `0` pins)** *(fixed from `1` / `2` in `v3`)*, **`0` disconnected pins**, `50.30%` util (`37.47%` stdcell), `81,903` instances, `1.652 m` wirelength, `11.76 mW` typ.
   - **Post-PnR GLS (`local_50mhz_v4/final/nl/tt_um_jane_protocol_asic.nl.v`, `1m 32s`):** **`SUMMARY cases=313 checks=2570499 mismatches=0`**, `UVM_ERROR=0`, `UVM_FATAL=0`.
-- **Status:** Closed and tapeout-clean (`exit code 0`, `0` violations across all checks, `313/313` post-PnR GLS pass).
+- **Status:** Closed and tapeout-clean (`exit code 0`, `0` violations across all checks, `313/313` post-PnR GLS pass). **GitHub Actions CI [`52878642150`](https://github.com/aritramanna/jane_protocol_asic/actions/runs/52878642150): PASS (`1h 37m 07s`).**
