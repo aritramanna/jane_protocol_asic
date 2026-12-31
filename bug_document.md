@@ -309,3 +309,93 @@ Identified during the line-by-line Extra-High RTL review and regression-verified
 - `rtl/sequencer.sv:449`: `go` resets `next_page <= code_page` (discards any pre-`go` host write to `CSR 25`).
 - `rtl/protocol_asic.sv:210`: While `ui_in[4] = 1` (SWD mode), `SWDIO` traffic on `uio_in[7]` still feeds `samples[7]`/`rising[7]`/`falling[7]`; software should keep `event_mask[7]`/`trig_mask[7]` cleared during SWD debug.
 - `slang -Weverything` / comment nits: signed/unsigned compare warnings on `ADDR_W'(CSR_*)` (safe for `0..127`), unused typedef `asic_pkg::profile_t`. (Stale `"four 32-word profile banks"` comments in `protocol_asic.sv` and `asic_pkg.sv` were cleaned up alongside `BUG-28`–`BUG-34`.)
+
+---
+
+## 9. Timing Closure & High-Fanout Buffer-Chain Optimization (`local_5add331` → `50 MHz` Target)
+
+### Timing Closure Progression (`ihp-sg13cmos5l`, Tiny Tapeout `8×4`)
+
+| Run | What Changed | `nom_slow` (`1.08V, 125°C`) | `nom_typ` (`1.20V, 25°C`) | `nom_fast` (`1.32V, -40°C`) |
+|---|---|---|---|---|
+| `51958369197` | 1-stage unpipelined baseline (`3 × 1024×16`) | `34.18 MHz` | `55.16 MHz` | `86.44 MHz` |
+| `local_5add331` | 2-stage `IF \| EX` pipeline + `512×32` trace (`25 ns` target) | `45.26 MHz` *(r2r; 8 reg2out vios)* | `72.02 MHz` | `111.38 MHz` |
+| `local_50mhz` | `running` / `tx_slot` replication + `DESIGN_REPAIR_REMOVE_BUFFERS: true` | `42.87 MHz` | `68.72 MHz` | `105.87 MHz` |
+| `local_50mhz_v2` | `rx_slot` / `bit_slot` replication + `read_msb_q` + `GRT_ANTENNA_REPAIR_ITERS: 5` | `40.92 MHz` | `65.18 MHz` | `99.77 MHz` |
+| `local_50mhz_v3` | Post-GRT repair + resizer margins (`6.5` / `8.0` ns) | `57.05 MHz` (`+2.47 ns` WS) | `91.20 MHz` | `138.89 MHz` |
+| **`local_50mhz_v4`** | **`GRT`/`DRT` antenna margin `20` (`8` / `6` iters) + GLS `313/313`** | **`57.05 MHz` (`+2.47 ns` WS)** | **`91.20 MHz`** | **`138.89 MHz`** |
+
+Overall worst-case slow-corner Fmax improved **`+66.9%`** (`34.18 → 57.05 MHz`) with `0` setup and `0` hold violations across all three corners.
+
+### TIMING-1 — `buf_1` Daisy-Chains on `core.tx_slot[0]` and `core.cells_unit.running`
+- **Severity:** Timing Closure (`reg2out` setup `-1.72 ns` @ `25 ns` / `40 MHz` slow corner; blocking `50 MHz` / `20 ns`)
+- **Where:** `rtl/protocol_asic.sv` / `src/protocol_asic.sv` (`tx_slot`), `rtl/sequencer.sv` / `src/sequencer.sv` (`running`), `src/config.json`
+- **Measured Baseline (`local_5add331`, `25 ns` / `40 MHz` target, local LibreLane `3.1.0`):**
+  - Internal `reg-to-reg` Fmax: **`45.26 MHz` slow** (`+2.91 ns` slack) · **`72.02 MHz` typ** · **`111.38 MHz` fast** (`0` hold viols, `0` DRC, `0` KLayout DRC, `0` LVS, `0` XOR, `0` Antenna, `51.73%` util, `2,123` FFs, `1.959 m` wire)
+  - Deferred setup error: **`8` slow-corner `reg2out` paths** missing the default `20%` SDC output delay (`req = 19.75 ns`):
+    - `#1` `_41081_` (`core.tx_slot[0]`) → `uio_oe[1]` (`arr = 21.47 ns`, **`slack = -1.72 ns`**)
+    - `#2` `_39838_` (`core.cells_unit.running`) → `uo_out[0]` (`arr = 21.46 ns`, **`slack = -1.71 ns`**)
+    - `#3–#5` `_41081_` → `uio_oe[2, 3, 6]` (`arr = 20.43 – 21.34 ns`)
+  - Worst internal `reg-to-reg`: `_39838_` (`core.cells_unit.running`) → `_40019_` (`core.target.posted[11]`, `arr = 22.99 ns`, `slack = +2.91 ns`).
+- **Root Cause:**
+  1. **`tx_slot[0]` fanout:** a single `1`-bit FF selected all `512` bits of `profiles[tx_slot]` inside `stream_tx`, triggering an **18-stage serial `sg13cmos5l_buf_1` chain** (`1.81 → 15.49 ns`, **`13.68 ns`** of buffer delay alone before reaching 6 logic gates to `uio_oe[1]`).
+  2. **`running` fanout:** a single `sg13cmos5l_dfrbpq_1` (`0.84 ns` clk-to-Q, `0.78 ns` slew) drove `sequencer`, `stream_tx`, `stream_rx`, `bit_engine`, `pin_bank`, `trace`, and `host_read`/`miso`, triggering a **12+ stage serial `sg13cmos5l_buf_1` chain** (`2.30 → 14.33 ns`, **`12.0 ns`** of buffer delay alone).
+  3. **Compound buffer bloat (`38-openroad-resizertimingpostcts`):** `DESIGN_REPAIR_REMOVE_BUFFERS` defaulted to `false`, so OpenROAD `repair_design` left Yosys's `buf_1` chains in place and layered `4,139` additional `fanout*` buffers on top (**`7,826` buffers / `29.3%` of all `26,715` cells**).
+- **Zero-Cycle-Change Fix:**
+  1. Replicated `running` inside `sequencer.sv` into **7 `(* keep = "true" *)` identical flops** all driven by a single shared `running_next` (`running_core_q`, `running_tx_q`, `running_rx_q`, `running_bit_q`, `running_host_q`, `running_trace_q`, `running_pin_q`) — 100% formally identical on every clock edge.
+  2. Split `tx_slot` inside `protocol_asic.sv` into **4 `(* keep = "true" *)` identical flops** (`tx_slot_q0..q3`), each selecting one `128`-bit quarter of `profiles` into `tx_cfg[511:0]` (`4×` lower fanout).
+  3. Enabled `"DESIGN_REPAIR_REMOVE_BUFFERS": true` and tightened `"CLOCK_PERIOD": 20` (`50 MHz`) in `src/config.json` and `clock_hz: 50000000` in `info.yaml`.
+- **Status:** Implemented & verified (`313/313` cases, `264/264` coverage). **Measured in `local_50mhz` (`17m 07s`, `20 ns` / `50 MHz`):**
+  - Wirelength dropped **`1.959 m → 1.581 m` (`-19.3%`)**, utilization **`51.73% → 50.11%`**, instances **`83,712 → 81,954`**, DRT Iter 0 **`26,689 → 18,418` (`-31%`)**, `0` DRT DRC, `0` KLayout DRC, `0` LVS, `0` XOR, `0` hold viols (`+0.106 ns`), `1` antenna net (`2` pins).
+  - Both `running` and `tx_slot` **completely disappeared** from all failing paths.
+  - Remaining `612/612` negative-slack paths (`42.87 MHz` slow, `68.72 MHz` typ, `105.87 MHz` fast) came from just 2 flops: `core.bit_slot[0]` (`611` reg-to-reg, `-3.33 ns`) and `core.core.debug_index[1]` (`1` reg-to-out to `uo_out[0]`, `-4.51 ns`).
+
+### TIMING-2 — `core.bit_slot[0]` Fanout, `debug_index[1]` `reg-to-out`, and 1 Antenna Net (`local_50mhz` → `local_50mhz_v2`)
+- **Severity:** Timing Closure (`612` slow-corner setup violations @ `20 ns` / `50 MHz`) + `1` antenna violation
+- **Where:** `rtl/protocol_asic.sv` / `src/protocol_asic.sv` (`rx_slot`, `bit_slot`), `rtl/host_port.sv` / `src/host_port.sv` (`read_msb_q`), `src/config.json`
+- **Root Cause:** After `running` and `tx_slot` were replicated in `TIMING-1`, **all `612/612` negative-slack paths** in `local_50mhz` (`42.87 MHz` slow) collapsed to 2 flops:
+  1. `core.bit_slot[0]`: **`611` reg-to-reg paths** (`-3.33 ns` worst) — same single-flop `512`-bit profile-mux fanout problem as `tx_slot` (`rx_slot` was replicated proactively to match).
+  2. `core.core.debug_index[1]`: **`1` reg-to-out path** to `uo_out[0]` (`-4.51 ns`) — combinational `swd_address` / `debug_index` / `host_read[15]` → `miso` path.
+  3. **`1` antenna net (`2` pins)** left after post-DRT repair with `GRT_ANTENNA_REPAIR_ITERS: 3`.
+- **Fix:**
+  1. Split `rx_slot` and `bit_slot` into 4-way `(* keep = "true" *)` replicas (`*_slot_q0..q3`), each selecting a `128`-bit quarter of `profiles` (matching `tx_slot`).
+  2. Registered `read_msb_q <= read_data[DATA_W-1];` in `host_port.sv` and drove `miso` from `read_msb_q`, breaking the combinational output path.
+  3. Increased `GRT_ANTENNA_REPAIR_ITERS` from `3` → `5`.
+- **Verification (`rtl/` and `src/` + IHP behavioral SRAM macros):** `313/313` cases, `2,570,499` checks, `0` mismatches, `264/264` (`100.00%`) coverage, `0` Verilator `-Wall` errors.
+- **Measured `local_50mhz_v2` (`22m 29s`, `20 ns` / `50 MHz`):**
+  - **All physical, antenna, hold, and output-path checks clean:** `0` DRT DRC, `0` KLayout DRC, `0` LVS, `0` XOR, **`0` Antenna** (fixed from `1`), `0` Hold (`+0.106 ns` worst), **`0` `reg-to-out` setup violations** (fixed from `1` / `-4.51 ns`!), `50.15%` util (`37.28%` stdcell), `81,900` instances, `1.651 m` wirelength.
+  - `99.77 MHz` fast (`+9.98 ns`) · `65.18 MHz` typ (`+4.66 ns`) · `40.92 MHz` slow (`-4.44 ns`, `1,599` r2r violations — tracked in `TIMING-3`).
+- **Status:** Fixed and verified in `local_50mhz_v2`.
+
+### TIMING-3 — Blind Pre-RCX `repair_timing` Leaving `_1` Gates & `buf_1` Chains (`local_50mhz_v2` → `local_50mhz_v3`)
+- **Severity:** Timing Closure (blocking `50 MHz` / `20 ns` worst-case slow corner `nom_slow_1p08V_125C`)
+- **Where:** `src/config.json` (OpenROAD resizer / post-GRT repair configuration; zero RTL changes)
+- **Plain-English Summary:** Before drawing the real wires, OpenROAD guessed too optimistically (`~17.3 ns` instead of real `~24.4 ns`), printed *"No setup violations found"*, and skipped optimization — leaving `99.45%` of gates at the weakest `_1` size. Turning on post-route repair and adding an `8.0 ns` margin cushion forces it to actually upsize gates and buffer properly.
+- **Measured `local_50mhz_v2` Violators (`1,599` total, all internal reg-to-reg):**
+  - `core.transmitter.state[0]` (`_40093_`): **`1,554` paths**, worst `-4.44 ns` (`_40093_` → `core.receiver.ram_word[5]`, `arrival = 25.21 ns`)
+  - `core.receiver.state[1]` (`_40333_`): **`44` paths**, worst `-1.75 ns`
+  - `core.core.debug_index[3]` (`_40223_`): **`1` path**, worst `-0.54 ns`
+- **Root Cause:**
+  1. **Critical path delay breakdown (`_40093_` → `_40341_`, `25.21 ns`):** `13.37 ns` logic (`20` gates in series: `tx.state[0] → tx_busy → stream_busy → fault → retire → launch → rx.start → ram_word[5]`, slews up to `2.60 ns`), `9.03 ns` buffers (`17` serial `sg13cmos5l_buf_1` `fanout*` cells), `0.67 ns` hold buffer (`hold5612` inserted right on `_40093_/Q`), `0.41 ns` wire.
+  2. **`ResizerTimingPostCTS` (`repair_timing -setup`) never ran (`[INFO RSZ-0098] No setup violations found`, `setup_buffer = 0`):** OpenROAD's pre-routing parasitic estimates are severely optimistic compared to real `56-openroad-rcx` extraction:
+     - Stage 38 (`estimate_parasitics -placement`, `nom_slow`): **`+2.75 ns`** (vs **`-4.44 ns`** post-RCX — **`7.19 ns` gap**)
+     - Stage 40 (`estimate_parasitics -global_routing`, `nom_slow`): **`+2.11 ns`** (vs **`-4.44 ns`** post-RCX — **`6.55 ns` gap**)
+     - Result: **`14,203 / 14,282` (`99.45%`)** of combinational gates stayed at minimum `_1` drive strength, **`2,881 / 3,308` (`87.1%`)** of buffers stayed at `sg13cmos5l_buf_1` (`MAX_FANOUT_CONSTRAINT: 10` in IHP PDK `config.tcl`, noted `# FIXME: A bit random ... from sky130`), and `repair_timing -hold` added `2,500` `dlygate4sd3_1` hold delay cells without setup protection.
+  3. **`RUN_POST_GRT_DESIGN_REPAIR` and `RUN_POST_GRT_RESIZER_TIMING` defaulted to `false`**, so no setup/slew optimization ran after global routing either.
+  4. *(Note: `core.cells_unit.reset_n` / `_39978_` appeared first in `max.rpt` only because OpenSTA lists the `asynchronous` path group separately; its recovery slack was actually **MET by `+13.46 ns`**.)*
+- **Fix (`src/config.json`, verified via OpenROAD probe on `local_50mhz_v2`'s GRT DB):**
+  - Enabled `"RUN_POST_GRT_DESIGN_REPAIR": true` and `"RUN_POST_GRT_RESIZER_TIMING": true`.
+  - Set `"PL_RESIZER_SETUP_SLACK_MARGIN": 6.5` and `"GRT_RESIZER_SETUP_SLACK_MARGIN": 8.0` to compensate for the measured `6.55–7.19 ns` pre-RCX → post-RCX gap.
+  - **OpenROAD probe on `local_50mhz_v2` Stage 40 DB (`30.08s`):** `repair_timing -setup -setup_margin 8.0` improved GRT `nom_slow` slack from **`+2.11 ns` → `+7.95 ns` (`+5.84 ns` gain)** via `453` gate upsizes, `177` buffers, and `89` pin swaps at only **`+0.5%` area**.
+- **Measured `local_50mhz_v3` (`23m 36s`, exit code `0`, `20 ns` / `50 MHz`):**
+  - **All 3 corners PASS `50 MHz` with `0` setup and `0` hold violations:**
+    - `nom_fast_1p32V_m40C`: **`138.89 MHz`** (`+11.22 ns` setup WS, `+0.103 ns` hold WS)
+    - `nom_typ_1p20V_25C`: **`91.20 MHz`** (`+8.81 ns` setup WS, `+0.282 ns` hold WS)
+    - `nom_slow_1p08V_125C`: **`57.05 MHz`** (`+2.47 ns` setup WS, `+0.600 ns` hold WS)
+  - Physical signoff: **`0` DRT DRC** (`18,309 → 11,695 → 10,350 → 279 → 5 → 0`), **`0` KLayout DRC**, **`0` LVS**, **`0` XOR**, **`0` disconnected pins**, `50.30%` util (`37.47%` stdcell), `81,902` instances, `1.652 m` wirelength, `74` setup buffers (was `0`), `11.76 mW` typ.
+  - Non-blocking note: **`1` antenna net (`2` pins)** on `Metal3` (`221.84` vs `200.00` cumulative area ratio, `+10.9%` over), because `DRT_ANTENNA_REPAIR_ITERS` / `DRT_ANTENNA_REPAIR_MARGIN` remained at defaults (`3` / `10`).
+- **Measured `local_50mhz_v4` (`25m 46s`, exit code `0`, `20 ns` / `50 MHz`):**
+  - **All 3 corners PASS `50 MHz` with `0` setup and `0` hold violations:** `nom_fast` **`138.89 MHz`** (`+11.22 ns` WS, `+0.103 ns` hold) · `nom_typ` **`91.20 MHz`** (`+8.81 ns` WS) · `nom_slow` **`57.05 MHz`** (`+2.47 ns` WS).
+  - **All physical & signoff checks clean:** **`0` DRT DRC**, **`0` KLayout DRC**, **`0` LVS**, **`0` XOR**, **`0` Antenna (`0` nets / `0` pins)** *(fixed from `1` / `2` in `v3`)*, **`0` disconnected pins**, `50.30%` util (`37.47%` stdcell), `81,903` instances, `1.652 m` wirelength, `11.76 mW` typ.
+  - **Post-PnR GLS (`local_50mhz_v4/final/nl/tt_um_jane_protocol_asic.nl.v`, `1m 32s`):** **`SUMMARY cases=313 checks=2570499 mismatches=0`**, `UVM_ERROR=0`, `UVM_FATAL=0`.
+- **Status:** Closed and tapeout-clean (`exit code 0`, `0` violations across all checks, `313/313` post-PnR GLS pass).

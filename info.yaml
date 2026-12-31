@@ -4,7 +4,7 @@ project:
   discord: ""
   description: "Programmable multi-protocol engine with a small sequencer and debug interface"
   language: "SystemVerilog"
-  clock_hz: 40000000
+  clock_hz: 50000000
   tiles: "8x4"
   top_module: "tt_um_jane_protocol_asic"
   source_files:

@@ -65,7 +65,7 @@ flowchart TB
         SPI["SPI Slave Interface<br/>Command · Address · 16-bit Data"]
         LOADER["Shared Loader<br/>IMEM / DMEM / CSR Access"]
         RUN["Run Control<br/>Start · Stop · Status"]
-        CSR["CSR Bank<br/>Config · Status · Profiles · Ext 24–31"]
+        CSR["CSR Bank<br/>Config · Status · 2×32 Profiles · Ext 24–31"]
         SWD["SWD Target<br/>Posted Read Buffer"]
         DAP["Halfword Access Port"]
         RESET["Synchronous Reset Controller"]
@@ -85,11 +85,11 @@ flowchart TB
     %% =========================
     %% MEMORY SUBSYSTEM
     %% =========================
-    subgraph MEM["MEMORY SUBSYSTEM"]
+    subgraph MEM["MEMORY SUBSYSTEM (6 KB)"]
         IMEM[("Instruction SRAM<br/>1024 × 16<br/>4 code pages")]
         ARB["Packet RAM Arbiter<br/>CPU / Stream / Host"]
         DMEM[("Packet SRAM<br/>1024 × 16<br/>4 host data pages")]
-        TRACE[("Trace SRAM<br/>1024 × 16<br/>1024 records")]
+        TRACE[("Trace SRAM<br/>512 × 32<br/>512 records")]
     end
 
     LOADER <-->|Halted paged access| IMEM
@@ -100,11 +100,11 @@ flowchart TB
     %% =========================
     %% SEQUENCER
     %% =========================
-    subgraph CPU["16-BIT PROGRAMMABLE SEQUENCER"]
+    subgraph CPU["16-BIT PROGRAMMABLE SEQUENCER (2-STAGE IF | EX)"]
         PC["Program Counter<br/>2-bit code_page + 8-bit PC"]
-        FETCH["Instruction Fetch<br/>Synchronous SRAM interface"]
+        FETCH["Instruction Fetch<br/>2-Stage IF | EX Pipeline<br/>ex_insn · ex_pc · ex_page"]
         DEC["Instruction Decoder<br/>16 primary opcodes"]
-        REG["Register File<br/>16 × 16-bit GPRs"]
+        REG["Register File<br/>16 × 16-bit GPRs (2R/1W)"]
         ALU["ALU<br/>ADD · SUB · Logic · Compare"]
         FLAGS["Condition Flags<br/>Zero · Carry · Parity · Late"]
         SHIFT["TX / RX Shift Registers<br/>16-bit each"]
@@ -132,8 +132,8 @@ flowchart TB
     %% SERIAL DATAPATH
     %% =========================
     subgraph STREAM["PROGRAMMABLE SERIAL DATAPATH"]
-        PROFILE["Profile Configuration<br/>Pin Mask · Period · CRC · Coding"]
-        START["Stream / Bit Controller<br/>START TX / RX · JOIN · ARM / CELL"]
+        PROFILE["Profile Configuration (2×32)<br/>Pin Mask · Period · CRC · Coding"]
+        START["Stream / Bit Controller<br/>tx_slot / rx_slot / bit_slot<br/>START · JOIN · ARM / CELL"]
         PREFETCH["TX / RX Word Buffers<br/>16-bit shift assembly"]
         BITCOUNT["Bit Counter / Length Control"]
         STUFF["Bit Stuffing / Destuffing"]
@@ -165,7 +165,7 @@ flowchart TB
     %% GPIO AND PIN INTERFACE
     %% =========================
     subgraph GPIO["PIN INTERFACE"]
-        OWN["Pin Ownership Arbiter<br/>GPIO / Side-Set / Stream"]
+        OWN["Pin Ownership Arbiter<br/>GPIO / Side-Set / Stream<br/>owned_bit · owned_tx"]
         ODR["Open-Drain Control"]
         OUTREG["Registered Output Data"]
         OEREG["Registered Output Enable"]
@@ -195,8 +195,8 @@ flowchart TB
     %% TRACE
     %% =========================
     subgraph TRACE_CTRL["TRACE CAPTURE"]
-        TRACE_CTRL_BLOCK["Trace Controller<br/>Mode · Enable · Wrap · Div · Ptr · Ovf"]
-        TRACE_FORMAT["Record Formatter<br/>PC + Samples / TS Delta + Samples"]
+        TRACE_CTRL_BLOCK["Trace Controller<br/>Mode · En · Wrap · Div · Sat · Ptr · Ovf"]
+        TRACE_FORMAT["Record Formatter (32-bit)<br/>TS[15:0] + PC[7:0] + Samples[7:0]"]
     end
 
     CPU -->|PC · stall_out| TRACE_CTRL_BLOCK

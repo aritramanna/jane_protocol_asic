@@ -41,6 +41,7 @@ module host_port #(
     logic old_clock, old_select_n;
     logic [COUNT_W-1:0] count;
     logic [DATA_W-1:0] header, payload, snapshot;
+    logic read_msb_q;
     logic rise;
     logic select_n;
 
@@ -51,9 +52,10 @@ module host_port #(
     assign write_data = payload;
     assign write_strobe = select_n && !old_select_n && count == FRAME_BITS &&
                           header[DATA_W-1:ADDR_W+SPACE_W] == '0;
-    // Snapshot the whole reply on the first data clock, including volatile CSRs.
+    // Register read_data[MSB] before MISO to break host_read/SWD/SRAM->uo_out[0]
+    // combinational path; header/address are stable >=5 clks before SCLK rises.
     assign miso = !select_n && header[DATA_W-1] && count >= DATA_BITS && count < FRAME_BITS &&
-                  (count == DATA_BITS ? read_data[DATA_W-1] : snapshot[~count[3:0]]);
+                  (count == DATA_BITS ? read_msb_q : snapshot[~count[3:0]]);
 
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
@@ -65,11 +67,13 @@ module host_port #(
             header <= '0;
             payload <= '0;
             snapshot <= '0;
+            read_msb_q <= 1'b0;
         end else begin
             meta <= host_pins;
             synced <= meta;
             old_clock <= synced[0];
             old_select_n <= select_n;
+            read_msb_q <= read_data[DATA_W-1];
             if (select_n) begin
                 count <= '0;
             end else if (rise) begin

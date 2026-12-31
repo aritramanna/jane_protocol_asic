@@ -90,6 +90,12 @@ module sequencer #(
     input  logic                        engine_fault,
     input  logic [BYTE_W-1:0]           run_length,
     output logic                        running,
+    output logic                        running_tx,
+    output logic                        running_rx,
+    output logic                        running_bit,
+    output logic                        running_host,
+    output logic                        running_trace,
+    output logic                        running_pin,
     output logic                        late,
     output logic [PAGE_W-1:0]           code_page,
     output logic [PAGE_W-1:0]           next_page,
@@ -437,6 +443,59 @@ module sequencer #(
     end
 
     // -------------------------------------------------------------------------
+    // Replicated `running` state flops to eliminate cross-die buf_1 fanout chains.
+    // All 7 flops are formally identical (driven by running_next on every clk);
+    // (* keep = "true" *) stops Yosys opt_merge from collapsing them back into 1.
+    // -------------------------------------------------------------------------
+    logic running_next;
+    (* keep = "true" *) logic running_core_q;
+    (* keep = "true" *) logic running_tx_q, running_rx_q, running_bit_q;
+    (* keep = "true" *) logic running_host_q, running_trace_q, running_pin_q;
+    assign running       = running_core_q;
+    assign running_tx    = running_tx_q;
+    assign running_rx    = running_rx_q;
+    assign running_bit   = running_bit_q;
+    assign running_host  = running_host_q;
+    assign running_trace = running_trace_q;
+    assign running_pin   = running_pin_q;
+
+    always_comb begin
+        running_next = running_core_q;
+        if (go || cpu_clear) begin
+            running_next = go;
+        end else if (resume_req) begin
+            running_next = 1'b1;
+        end else if (running_core_q && pause_req) begin
+            running_next = 1'b0;
+        end else if (running_core_q) begin
+            if (stop || fault != FAULT_NONE)  running_next = 1'b0;
+            else if (!ex_valid)               running_next = 1'b1;
+            else if (brk_hit || halt)         running_next = 1'b0;
+            else if (retire && stepping)      running_next = 1'b0;
+        end
+    end
+
+    always_ff @(posedge clk or negedge reset_n) begin
+        if (!reset_n) begin
+            running_core_q  <= 1'b0;
+            running_tx_q    <= 1'b0;
+            running_rx_q    <= 1'b0;
+            running_bit_q   <= 1'b0;
+            running_host_q  <= 1'b0;
+            running_trace_q <= 1'b0;
+            running_pin_q   <= 1'b0;
+        end else begin
+            running_core_q  <= running_next;
+            running_tx_q    <= running_next;
+            running_rx_q    <= running_next;
+            running_bit_q   <= running_next;
+            running_host_q  <= running_next;
+            running_trace_q <= running_next;
+            running_pin_q   <= running_next;
+        end
+    end
+
+    // -------------------------------------------------------------------------
     // Sequential state update (IF pipeline regs + EX state/writeback)
     // Priority: async reset > go/cpu_clear > resume > pause > running > idle
     // -------------------------------------------------------------------------
@@ -444,7 +503,6 @@ module sequencer #(
         if (!reset_n) begin
             paused <= 0;
             stepping <= 0;
-            running <= 0;
             fetch_pc <= '0;
             ex_pc <= '0;
             ex_page <= '0;
@@ -472,7 +530,6 @@ module sequencer #(
             for (int i = 0; i < STACK_DEPTH; i++) ret_stack[i] <= '0;
             for (int i = 0; i < NUM_REGS; i++) regs[i] <= '0;
         end else if (go || cpu_clear) begin
-            running <= go;
             paused <= 0;
             stepping <= step_req;
             fetch_pc <= entry_pc;
@@ -504,13 +561,11 @@ module sequencer #(
         end else if (resume_req) begin
             // Reload suspended {code_page, pc} into IMEM and fill EX on next cycle.
             // brk_skip lets RUN/STEP advance off a breakpoint without re-pausing.
-            running <= 1;
             paused <= 0;
             stepping <= step_req;
             ex_valid <= 1'b0;
             brk_skip <= 1'b1;
         end else if (running && pause_req) begin
-            running <= 0;
             paused <= 1;
             stepping <= 0;
             fetch_pc <= pc;
@@ -530,7 +585,6 @@ module sequencer #(
             if (stop || fault != FAULT_NONE) begin
                 fetch_pc <= pc;
                 ex_valid <= 1'b0;
-                running <= 0;
                 paused <= 0;
                 stepping <= 0;
                 gpio_oe <= 0;
@@ -547,14 +601,12 @@ module sequencer #(
                 // Pause before executing the breakpointed instruction.
                 fetch_pc <= ex_pc;
                 ex_valid <= 1'b0;
-                running <= 0;
                 paused <= 1;
                 stepping <= 0;
                 load_pending <= 0;
             end else if (halt) begin
                 fetch_pc <= ex_pc;
                 ex_valid <= 1'b0;
-                running <= 0;
                 paused <= 0;
                 stepping <= 0;
                 gpio_oe <= 0;
@@ -564,7 +616,6 @@ module sequencer #(
                 // Count completed instructions, never bubbles or stall cycles.
                 brk_skip <= 1'b0;
                 if (stepping) begin
-                    running <= 0;
                     paused <= 1;
                     stepping <= 0;
                     ex_valid <= 1'b0;

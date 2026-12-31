@@ -96,7 +96,8 @@ module protocol_asic #(
         end
     end
 
-    logic running, late, miso, host_write, ram_write, csr_write;
+    logic running, running_tx, running_rx, running_bit, running_host, running_trace, running_pin;
+    logic late, miso, host_write, ram_write, csr_write;
     logic [SPACE_W-1:0] space;
     logic [ADDR_W-1:0] address, entry_pc, fault_pc;
     logic [DMEM_ADDR_W-1:0] ram_addr;
@@ -140,9 +141,24 @@ module protocol_asic #(
     logic [CSR_ADDR_W-1:0] exec_csr_addr;
     logic exec_is_rx;
     logic [$clog2(NUM_PROFILES)-1:0] exec_tx_slot, exec_bit_slot;
-    logic [$clog2(NUM_PROFILES)-1:0] tx_slot, rx_slot, bit_slot;
+    (* keep = "true" *) logic [$clog2(NUM_PROFILES)-1:0] tx_slot_q0, tx_slot_q1, tx_slot_q2, tx_slot_q3;
+    (* keep = "true" *) logic [$clog2(NUM_PROFILES)-1:0] rx_slot_q0, rx_slot_q1, rx_slot_q2, rx_slot_q3;
+    (* keep = "true" *) logic [$clog2(NUM_PROFILES)-1:0] bit_slot_q0, bit_slot_q1, bit_slot_q2, bit_slot_q3;
     logic [NUM_PINS-1:0] owned_bit, owned_tx;
     logic [PROFILE_WORDS*DATA_W-1:0] profiles [0:NUM_PROFILES-1];
+    logic [PROFILE_WORDS*DATA_W-1:0] tx_cfg, rx_cfg, bit_cfg;
+    assign tx_cfg[127:0]    = profiles[tx_slot_q0][127:0];
+    assign tx_cfg[255:128]  = profiles[tx_slot_q1][255:128];
+    assign tx_cfg[383:256]  = profiles[tx_slot_q2][383:256];
+    assign tx_cfg[511:384]  = profiles[tx_slot_q3][511:384];
+    assign rx_cfg[127:0]    = profiles[rx_slot_q0][127:0];
+    assign rx_cfg[255:128]  = profiles[rx_slot_q1][255:128];
+    assign rx_cfg[383:256]  = profiles[rx_slot_q2][383:256];
+    assign rx_cfg[511:384]  = profiles[rx_slot_q3][511:384];
+    assign bit_cfg[127:0]   = profiles[bit_slot_q0][127:0];
+    assign bit_cfg[255:128] = profiles[bit_slot_q1][255:128];
+    assign bit_cfg[383:256] = profiles[bit_slot_q2][383:256];
+    assign bit_cfg[511:384] = profiles[bit_slot_q3][511:384];
     logic [NUM_PINS-1:0] owned;
     logic [CRC_W-1:0] active_crc;
     logic stream_done;
@@ -181,20 +197,20 @@ module protocol_asic #(
     assign clear_tx = tx_clear || pin_clear;
     assign clear_rx = rx_clear || pin_clear;
     assign stop = running && control && !host_data[0];
-    assign csr_addr = running ?
+    assign csr_addr = running_host ?
         {{(ADDR_W-CSR_ADDR_W){1'b0}}, exec_csr_addr} :
         address;
     // Profile space starts at 0x20 (slot 0: 32..63, slot 1: 64..95).
     assign config_slot = csr_addr[6] ? 1'b1 : 1'b0;
-    assign write_value = running ? bus_data : host_data;
+    assign write_value = running_host ? bus_data : host_data;
     // A suspended stream keeps ownership until completion or explicit abort.
     assign host_config_write = host_write && space == 2 && !stream_busy && !armed;
-    assign config_write = running ? csr_write : host_config_write;
-    assign status = {{(DATA_W-6){1'b0}}, late, |cause, stream_error, stream_done, armed, running};
+    assign config_write = running_host ? csr_write : host_config_write;
+    assign status = {{(DATA_W-6){1'b0}}, late, |cause, stream_error, stream_done, armed, running_host};
     // Drive code_page strictly from host_config_write (when halted) to avoid
     // a combinational loop through sequencer.retire -> csr_write -> config_write.
     assign cfg_code_page = system_reset ? '0 : write_value[PAGE_W-1:0];
-    assign set_code_page = system_reset || (host_config_write && csr_addr == ADDR_W'(CSR_PAGE) && !running);
+    assign set_code_page = system_reset || (host_config_write && csr_addr == ADDR_W'(CSR_PAGE) && !running_host);
     // next_page latch updates on CSR_NEXT_PAGE write; takes effect on next BR/CALL.
     assign cfg_next_page = write_value[PAGE_W-1:0];
     assign set_next_page = config_write && csr_addr == ADDR_W'(CSR_NEXT_PAGE);
@@ -206,14 +222,14 @@ module protocol_asic #(
                         (trace_mode == 2'd1) ? stall_out :
                         (trace_mode == 2'd2) ? 1'b1 :
                                                (trace_pin_edge || stall_out);
-    assign trace_write = running && trace_en && (!trace_full || trace_wrap) && trace_trig;
+    assign trace_write = running_trace && trace_en && (!trace_full || trace_wrap) && trace_trig;
     assign trace_filling_last = trace_write && !trace_wrap && (trace_ptr == {TRACE_ADDR_W{1'b1}});
     assign trace_pre_lim = (trace_ts_div == 2'd0) ? 12'd0 :
                            (trace_ts_div == 2'd1) ? 12'd15 :
                            (trace_ts_div == 2'd2) ? 12'd255 : 12'd4095;
     assign trace_tick = (trace_pre >= trace_pre_lim);
 
-    assign uo_out = {4'b0, paused, running, |message || |cause || trig_irq, miso};
+    assign uo_out = {4'b0, paused, running_host, |message || |cause || trig_irq, miso};
     assign uio_out = {debug_mode ? swd_out : pin_out[7], pin_out[6:0]};
     assign uio_oe = {debug_mode ? swd_drive : pin_oe[7], pin_oe[6:0]};
     assign space = debug_mode ? dap_space : spi_space;
@@ -256,7 +272,7 @@ module protocol_asic #(
         .PROFILE_END(PROFILE_END)
     ) debug_regs (
         .address(swd_address), .write_data(swd_wdata[7:0]), .host_read, .reg_data(debug_data),
-        .write_enable(swd_write), .running, .paused, .stepping, .busy(stream_busy),
+        .write_enable(swd_write), .running(running_host), .paused, .stepping, .busy(stream_busy),
         .armed, .stream_error, .pc, .entry_pc, .cause, .fault_pc, .reset_cause,
         .read_data(swd_rdata), .mapped, .writable, .blocked,
         .host_space(dap_space), .host_address(dap_address), .host_write(dap_write),
@@ -278,7 +294,7 @@ module protocol_asic #(
         .ADDR_W(ADDR_W + PAGE_W),
         .DATA_W(INSN_W)
     ) instruction_memory (
-        .clk, .write_enable(!running && host_write && space == 0),
+        .clk, .write_enable(!running_host && host_write && space == 0),
         .address(fetch ? next_imem_addr : {code_page, address}),
         .write_data(host_data), .read_data(insn)
     );
@@ -286,10 +302,10 @@ module protocol_asic #(
         .ADDR_W(DMEM_ADDR_W),
         .DATA_W(DATA_W)
     ) packet_memory (
-        .clk, .write_enable(running ? ((rx_write && !clear_rx && !freeze) || ram_write) :
+        .clk, .write_enable(running_host ? ((rx_write && !clear_rx && !freeze) || ram_write) :
                                      host_write && space == 1 && !stream_busy),
-        .address(tx_busy ? tx_addr : rx_busy ? rx_addr : running ? ram_addr : {data_page, address}),
-        .write_data(running && rx_write ? rx_word : write_value), .read_data(ram_data)
+        .address(tx_busy ? tx_addr : rx_busy ? rx_addr : running_host ? ram_addr : {data_page, address}),
+        .write_data(running_host && rx_write ? rx_word : write_value), .read_data(ram_data)
     );
     trace_ram #(
         .ADDR_W(TRACE_ADDR_W),
@@ -304,9 +320,18 @@ module protocol_asic #(
     // A launch latches its slot. Profile contents cannot change mid-transfer.
     always_ff @(posedge clk or negedge reset_n) begin
         if (!reset_n) begin
-            tx_slot <= '0;
-            rx_slot <= '0;
-            bit_slot <= '0;
+            tx_slot_q0 <= '0;
+            tx_slot_q1 <= '0;
+            tx_slot_q2 <= '0;
+            tx_slot_q3 <= '0;
+            rx_slot_q0 <= '0;
+            rx_slot_q1 <= '0;
+            rx_slot_q2 <= '0;
+            rx_slot_q3 <= '0;
+            bit_slot_q0 <= '0;
+            bit_slot_q1 <= '0;
+            bit_slot_q2 <= '0;
+            bit_slot_q3 <= '0;
             owned_bit <= '0;
             owned_tx <= '0;
             receiving <= 0;
@@ -335,9 +360,18 @@ module protocol_asic #(
             trace_full <= 1'b0;
             trace_read_addr <= '0;
         end else if (system_reset) begin
-            tx_slot <= '0;
-            rx_slot <= '0;
-            bit_slot <= '0;
+            tx_slot_q0 <= '0;
+            tx_slot_q1 <= '0;
+            tx_slot_q2 <= '0;
+            tx_slot_q3 <= '0;
+            rx_slot_q0 <= '0;
+            rx_slot_q1 <= '0;
+            rx_slot_q2 <= '0;
+            rx_slot_q3 <= '0;
+            bit_slot_q0 <= '0;
+            bit_slot_q1 <= '0;
+            bit_slot_q2 <= '0;
+            bit_slot_q3 <= '0;
             owned_bit <= '0;
             owned_tx <= '0;
             receiving <= 0;
@@ -375,7 +409,7 @@ module protocol_asic #(
                     trace_ptr <= trace_ptr + 1'b1;
                 end
             end
-            if (running && trace_en && (!trace_full || trace_wrap) && !trace_filling_last) begin
+            if (running_trace && trace_en && (!trace_full || trace_wrap) && !trace_filling_last) begin
                 if (trace_tick) begin
                     trace_pre <= 12'd0;
                     if (trace_ts == 16'hffff) begin
@@ -390,21 +424,39 @@ module protocol_asic #(
             end
             if (launch) begin
                 if (exec_is_rx) begin
-                    rx_slot <= exec_tx_slot;
+                    rx_slot_q0 <= exec_tx_slot;
+                    rx_slot_q1 <= exec_tx_slot;
+                    rx_slot_q2 <= exec_tx_slot;
+                    rx_slot_q3 <= exec_tx_slot;
                 end else begin
-                    tx_slot <= exec_tx_slot;
+                    tx_slot_q0 <= exec_tx_slot;
+                    tx_slot_q1 <= exec_tx_slot;
+                    tx_slot_q2 <= exec_tx_slot;
+                    tx_slot_q3 <= exec_tx_slot;
                     owned_tx <= profiles[exec_tx_slot][NUM_PINS-1:0];
                 end
                 receiving <= exec_is_rx;
                 last_stream <= 1;
             end else if (arm) begin
-                bit_slot <= exec_bit_slot;
+                bit_slot_q0 <= exec_bit_slot;
+                bit_slot_q1 <= exec_bit_slot;
+                bit_slot_q2 <= exec_bit_slot;
+                bit_slot_q3 <= exec_bit_slot;
                 owned_bit <= profiles[exec_bit_slot][NUM_PINS-1:0];
                 last_stream <= 0;
             end else if (go || cpu_clear) begin
-                tx_slot <= '0;
-                rx_slot <= '0;
-                bit_slot <= '0;
+                tx_slot_q0 <= '0;
+            tx_slot_q1 <= '0;
+            tx_slot_q2 <= '0;
+            tx_slot_q3 <= '0;
+                rx_slot_q0 <= '0;
+                rx_slot_q1 <= '0;
+                rx_slot_q2 <= '0;
+                rx_slot_q3 <= '0;
+                bit_slot_q0 <= '0;
+                bit_slot_q1 <= '0;
+                bit_slot_q2 <= '0;
+                bit_slot_q3 <= '0;
                 owned_bit <= '0;
                 owned_tx <= '0;
                 last_stream <= 0;
@@ -505,9 +557,9 @@ module protocol_asic #(
                 profiles[config_slot][(csr_addr[4:0]*16) +: 16] : 16'b0;
         endcase
         case (space)
-            0: host_read = running ? 0 : insn;
-            1: host_read = running || stream_busy ? 0 : ram_data;
-            2: host_read = running ? (address == 1 ? status : 0) : csr_data;
+            0: host_read = running_host ? 0 : insn;
+            1: host_read = running_host || stream_busy ? 0 : ram_data;
+            2: host_read = running_host ? (address == 1 ? status : 0) : csr_data;
             default: host_read = status;
         endcase
     end
@@ -546,7 +598,8 @@ module protocol_asic #(
         .insn, .ram_data, .csr_data, .samples, .rising, .falling, .owned,
         .stream_busy, .stream_done, .stream_error, .armed, .sample_ready,
         .sample_bit, .mismatch, .stuff_due, .engine_fault, .run_length,
-        .running, .late, .code_page, .next_page, .next_imem_addr, .stall_out, .brk_hit_out,
+        .running, .running_tx, .running_rx, .running_bit, .running_host, .running_trace, .running_pin,
+        .late, .code_page, .next_page, .next_imem_addr, .stall_out, .brk_hit_out,
         .fault_pc, .cause, .message, .age,
         .gpio_data, .gpio_oe, .clear_rise, .clear_fall, .ram_write, .csr_write,
         .ram_addr, .bus_data, .launch, .arm, .disarm, .cell_request,
@@ -561,7 +614,7 @@ module protocol_asic #(
         .PROFILE_WORDS(PROFILE_WORDS)
     ) cells_unit (
         .freeze, .clear(bit_clear || pin_clear),
-        .clk, .reset_n, .running, .go, .cfg(profiles[bit_slot]), .samples,
+        .clk, .reset_n, .running(running_bit), .go, .cfg(bit_cfg), .samples,
         .arm, .disarm, .cell_request, .operand_bit, .crc_init, .crc_bit, .clear_run,
         .armed, .ready(sample_ready), .sample_bit, .mismatch, .stuff_due,
         .fault(engine_fault), .data(bit_data), .enables(bit_oe), .run_length, .phase,
@@ -575,8 +628,8 @@ module protocol_asic #(
         .PROFILE_WORDS(PROFILE_WORDS)
     ) transmitter (
         .freeze, .clear(clear_tx),
-        .clk, .reset_n, .running, .go, .start(launch && !exec_is_rx),
-        .cfg(profiles[tx_slot]), .ram_data, .since_eop, .ram_address(tx_addr),
+        .clk, .reset_n, .running(running_tx), .go, .start(launch && !exec_is_rx),
+        .cfg(tx_cfg), .ram_data, .since_eop, .ram_address(tx_addr),
         .data(tx_data), .enables(tx_oe), .busy(tx_busy), .done(tx_done),
         .error(tx_error), .crc(tx_crc)
     );
@@ -588,15 +641,15 @@ module protocol_asic #(
         .PROFILE_WORDS(PROFILE_WORDS)
     ) receiver (
         .freeze, .clear(clear_rx),
-        .clk, .reset_n, .running, .go, .start(launch && exec_is_rx),
-        .cfg(profiles[rx_slot]), .samples, .busy(rx_busy), .done(rx_done),
+        .clk, .reset_n, .running(running_rx), .go, .start(launch && exec_is_rx),
+        .cfg(rx_cfg), .samples, .busy(rx_busy), .done(rx_done),
         .error(rx_error), .ram_write(rx_write), .ram_address(rx_addr),
         .ram_word(rx_word), .first_word, .second_word, .length, .since_eop, .crc(rx_crc)
     );
     pin_bank #(
         .NUM_PINS(NUM_PINS)
     ) pins (
-        .clk, .reset_n, .running(running || paused), .clear(pin_clear), .pad_in(uio_in), .open_drain,
+        .clk, .reset_n, .running(running_pin || paused), .clear(pin_clear), .pad_in(uio_in), .open_drain,
         .clear_rise, .clear_fall, .gpio_data, .gpio_oe, .owned,
         .engine_data(armed ? bit_data : tx_data), .engine_oe(armed ? bit_oe : tx_oe),
         .samples, .rising, .falling, .pad_out(pin_out), .pad_oe(pin_oe)
